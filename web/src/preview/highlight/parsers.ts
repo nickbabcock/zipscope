@@ -2,6 +2,7 @@
 // highlight worker loads only the parsers that it uses.
 import type { Parser } from "@lezer/common";
 import type { LanguageId } from "./languages";
+import type { MarkdownMode } from "./markdown-mode";
 
 /** The languages that have a parser of their own. Markdown parses its
  *  code blocks apart: see `tokens.ts`. */
@@ -42,7 +43,7 @@ export function loadParser(id: PlainLanguage): Promise<Parser> {
   return loading;
 }
 
-/** Loads the Markdown parser. */
-export function loadMarkdown(): Promise<Parser> {
-  return import("./markdown").then((m) => m.markdownParser());
+/** Loads a Markdown parser. */
+export function loadMarkdown(mode: MarkdownMode): Promise<Parser> {
+  return import("./markdown").then((m) => m.markdownParser(mode));
 }

@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { LanguageId } from "./languages";
 import { SYNTAX_CLASSES, syntaxPrefix } from "./syntax";
 import { commentSpans } from "./jsonc";
+import { paragraphBrackets, PARAGRAPH_BRACKETS } from "./markdown-mode";
 import { syntaxTokens } from "./tokens";
 
 /** The tokens of a text, as "text:class" with no "zs-". */
@@ -335,9 +336,9 @@ describe("time", () => {
     // A call with many arguments in a list item: few tokens to check the
     // time at, and a long parse.
     const text = `# T\n\n- \`\`\`js\n  f(\n${`  ${"a, ".repeat(500)}\n`.repeat(990)}  )\n  \`\`\`\n`;
-    const result = await syntaxTokens(text, "markdown", { ms: 0 });
+    const result = await syntaxTokens(text, "markdown", { ms: 60_000, colorMs: 0 });
     expect(result!.covered).toBeLessThan(text.length);
-    expect(result!.covered).toBeGreaterThan(text.indexOf("f("));
+    expect(result!.covered).toBeGreaterThanOrEqual(text.indexOf("f("));
     expect(Array.from(result!.tokens.slice(0, 6))).toEqual([0, 1, 5, 1, 3, 1]);
   });
 
@@ -346,6 +347,100 @@ describe("time", () => {
     const tokens = await spans(text, "markdown", { ms: 60_000 });
     expect(tokens.filter((token) => token === "span:name")).toHaveLength(50_000);
     expect(tokens.filter((token) => token === ">:meta")).toHaveLength(25_002);
+  });
+});
+
+describe("order and limits", () => {
+  test("the token limit keeps the tokens at the start: a code block first", async () => {
+    const text = "```js\nconst n = 42;\n```\n" + "# x\n".repeat(1000);
+    const tokens = await spans(text, "markdown", { tokens: 6 });
+    expect(tokens).toEqual([
+      "```:meta",
+      "js:name",
+      "const:keyword",
+      "42:literal",
+      "```:meta",
+      "#:meta",
+    ]);
+  });
+
+  test("the token limit keeps a comment at the start of JSON", async () => {
+    const text = `// license\n[${"1, ".repeat(100)}1]`;
+    const tokens = await spans(text, "json", { tokens: 3 });
+    expect(tokens).toEqual(["// license:comment", "1:literal", "1:literal"]);
+  });
+
+  test("no token goes past the stop: a comment cut in a code block", async () => {
+    const text = `\`\`\`jsonc\n[/*${"x".repeat(450_000)}*/ 1]\n\`\`\`\n# After\n`;
+    const result = await syntaxTokens(text, "markdown", { ms: 60_000, colorMs: 0 });
+    expect(result!.covered).toBeLessThan(text.length);
+    for (let at = 1; at < result!.tokens.length; at += 3) {
+      expect(result!.tokens[at]!).toBeLessThanOrEqual(result!.covered);
+    }
+  });
+
+  test("a script that the deadline cuts in HTML ends the colors there", async () => {
+    const script = `<script>f(${"a,".repeat(570_000)}0); const tail = 999;</script>\n`;
+    const html = await syntaxTokens(script, "html", { ms: 0 });
+    expect(html!.covered).toBeLessThan(script.indexOf("const tail"));
+    const markdown = `${script}\n# After\n`;
+    const result = await syntaxTokens(markdown, "markdown", { ms: 60_000, colorMs: 0 });
+    expect(result!.covered).toBeLessThan(markdown.indexOf("const tail"));
+  });
+
+  test("an HTML comment block keeps the colors of the markup on its line", async () => {
+    const tokens = await spans('<!-- generated --><div class="x">Hi</div>\n\n<div>\n', "markdown");
+    expect(tokens).toEqual([
+      "<!-- generated -->:comment",
+      "div:name",
+      "class:name",
+      '"x":string',
+      "div:name",
+      "div:name",
+    ]);
+  });
+});
+
+describe("Markdown links", () => {
+  test("a paragraph with many brackets gets no links, so its parse is not slow", async () => {
+    // One paragraph of 60 000 links: minutes with the links of Markdown.
+    const text = `# Links\n${"[x](https://x.y)\n".repeat(60_000)}`;
+    expect(paragraphBrackets(text)).toBe(60_000);
+    const result = await syntaxTokens(text, "markdown");
+    expect(result!.covered).toBe(text.length);
+    const tokens = await spans(text, "markdown");
+    expect(tokens.slice(0, 2)).toEqual(["#:meta", " Links:keyword"]);
+    expect(tokens).not.toContain("https://x.y:string");
+  });
+
+  test("links in list items and short paragraphs keep their colors", async () => {
+    const list = "- [x](https://x.y)\n".repeat(PARAGRAPH_BRACKETS + 10);
+    expect(paragraphBrackets(list)).toBe(1);
+    expect(paragraphBrackets("> [a] [b]\n> [c]\n\n[d]")).toBe(3);
+    const tokens = await spans(list, "markdown");
+    expect(tokens.filter((token) => token === "https://x.y:string")).toHaveLength(
+      PARAGRAPH_BRACKETS + 10,
+    );
+  });
+
+  test("the minimal parse has headings, quotes, lists and code blocks, but no inline syntax", async () => {
+    const text = "# Title\n\n> *a* [b](c) `d`\n\n```rust\nfn e() {}\n```\n";
+    const result = await syntaxTokens(text, "markdown", { minimal: true });
+    const tokens: string[] = [];
+    for (let at = 0; at < result!.tokens.length; at += 3) {
+      tokens.push(
+        `${text.slice(result!.tokens[at], result!.tokens[at + 1])}:${SYNTAX_CLASSES[result!.tokens[at + 2]!]!.slice(3)}`,
+      );
+    }
+    expect(tokens).toEqual([
+      "#:meta",
+      " Title:keyword",
+      ">:meta",
+      "```:meta",
+      "rust:name",
+      "fn:keyword",
+      "```:meta",
+    ]);
   });
 });
 

@@ -31,7 +31,9 @@ export interface SyntaxTokens {
 
 /** The API of the highlight worker. */
 export interface HighlightWorkerApi {
-  tokens(text: string, language: LanguageId): Promise<SyntaxTokens | undefined>;
+  /** With `minimal`, Markdown parses with no inline syntax: a retry after
+   *  a parse that ran out of the time of the UI. */
+  tokens(text: string, language: LanguageId, minimal?: boolean): Promise<SyntaxTokens | undefined>;
 }
 
 /**

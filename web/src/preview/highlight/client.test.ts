@@ -109,6 +109,40 @@ describe("Highlighter", () => {
     expect(sent).toHaveLength(2 * 1024 * 1024);
   });
 
+  test("Markdown that runs out of time gets one more parse, minimal", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: [string, boolean | undefined][] = [];
+      const highlighter = new Highlighter({
+        wait: 100,
+        start: () => ({
+          worker: { terminate: () => {} },
+          api: {
+            tokens: (_: string, language: string, minimal?: boolean) => {
+              calls.push([language, minimal]);
+              // The first parse never ends; the minimal one does.
+              return minimal === true ? Promise.resolve(tokens(4)) : new Promise(() => {});
+            },
+          } as unknown as Comlink.Remote<HighlightWorkerApi>,
+        }),
+      });
+      const markdown = highlighter.tokens("a", "markdown");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await markdown).toEqual(tokens(4));
+      expect(calls).toEqual([
+        ["markdown", false],
+        ["markdown", true],
+      ]);
+      calls.length = 0;
+      const json = highlighter.tokens("a", "json");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await json).toBeUndefined();
+      expect(calls).toEqual([["json", false]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("a worker that fails gives undefined", async () => {
     const highlighter = new Highlighter({
       start: () => ({

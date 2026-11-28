@@ -145,32 +145,43 @@ function takesNext(word: string): boolean {
   return false;
 }
 
+/** The escapes of `env -S` that stand for one character. */
+const ESCAPES: Record<string, string> = { f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
+
 /**
  * The words of a `#!` line, as `env -S` splits its string: at spaces and
- * tabs, but not in quotes. Single quotes keep all; in double quotes, and
- * out of quotes, a backslash keeps the next character.
+ * tabs, but not in quotes. Single quotes keep all but `\\` and `\'`. A
+ * backslash escape stands for a character (`\n`, `\"`, `\\`), and `\_` for
+ * a space: out of quotes it ends the word.
  */
 function splitWords(line: string): string[] {
   const words: string[] = [];
   let word: string | undefined;
   let quote: string | undefined;
+  const end = () => {
+    if (word !== undefined) words.push(word);
+    word = undefined;
+  };
   for (let at = 0; at < line.length; at++) {
     const char = line[at]!;
     if (quote === undefined && (char === " " || char === "\t")) {
-      if (word !== undefined) words.push(word);
-      word = undefined;
+      end();
     } else if (quote === undefined && (char === '"' || char === "'")) {
       quote = char;
       word ??= "";
     } else if (char === quote) {
       quote = undefined;
-    } else if (char === "\\" && quote !== "'" && at + 1 < line.length) {
-      word = (word ?? "") + line[++at];
+    } else if (char === "\\" && at + 1 < line.length) {
+      const next = line[++at]!;
+      if (quote === "'" && next !== "\\" && next !== "'") word = `${word ?? ""}\\${next}`;
+      else if (next === "_" && quote === undefined) end();
+      else if (next === "_") word = `${word ?? ""} `;
+      else word = (word ?? "") + (Object.hasOwn(ESCAPES, next) ? ESCAPES[next]! : next);
     } else {
       word = (word ?? "") + char;
     }
   }
-  if (word !== undefined) words.push(word);
+  end();
   return words;
 }
 

@@ -33,29 +33,45 @@ export class Highlighter {
 
   constructor(private readonly deps: HighlighterDeps = { start: startWorker }) {}
 
-  /** The tokens of `text`, or undefined when it shows plain. */
+  /** The tokens of `text`, or undefined when it shows plain. Markdown that
+   *  runs out of time gets one more parse, with no inline syntax: a step of
+   *  its parse cannot stop at the time limit of the worker. */
   async tokens(text: string, language: LanguageId): Promise<SyntaxTokens | undefined> {
+    const first = await this.run(text, language, false);
+    if (first.late && language === "markdown") return (await this.run(text, language, true)).result;
+    return first.result;
+  }
+
+  /** One parse. `late` is true when it ran out of time. */
+  private async run(
+    text: string,
+    language: LanguageId,
+    minimal: boolean,
+  ): Promise<{ result: SyntaxTokens | undefined; late: boolean }> {
     this.stop();
     let running: NonNullable<typeof this.running>;
     try {
       running = this.running ??= this.deps.start();
     } catch {
       // The browser did not start the worker: the text shows plain.
-      return undefined;
+      return { result: undefined, late: false };
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let late = false;
     const ended = new Promise<undefined>((resolve) => {
       this.end = () => resolve(undefined);
       timer = setTimeout(() => {
+        late = true;
         if (this.running === running) this.stop();
         resolve(undefined);
       }, this.deps.wait ?? SYNTAX_WAIT_MS);
     });
     try {
       // Only the part that gets colors goes to the worker.
-      return await Promise.race([running.api.tokens(syntaxPrefix(text), language), ended]);
+      const tokens = running.api.tokens(syntaxPrefix(text), language, minimal);
+      return { result: await Promise.race([tokens, ended]), late };
     } catch {
-      return undefined;
+      return { result: undefined, late: false };
     } finally {
       clearTimeout(timer);
       // The worker stays for the next parse: its parsers have loaded.

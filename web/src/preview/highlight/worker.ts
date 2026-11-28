@@ -7,8 +7,8 @@ import { syntaxTokens } from "./tokens";
 import type { HighlightWorkerApi } from "./syntax";
 
 const api: HighlightWorkerApi = {
-  async tokens(text, language) {
-    const result = await syntaxTokens(text, language);
+  async tokens(text, language, minimal) {
+    const result = await syntaxTokens(text, language, { minimal });
     return result === undefined ? undefined : Comlink.transfer(result, [result.tokens.buffer]);
   },
 };
