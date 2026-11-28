@@ -333,6 +333,12 @@ describe("time", () => {
     expect(tokens).not.toContain("https://example.com/a/b?c=d:string");
   });
 
+  test("white space in the type of a script takes linear time", async () => {
+    const text = `<script type="text/javascript${" ".repeat(100_000)}x"></script>\n<script>const a = 1;</script>\n`;
+    const result = await withinTime(() => syntaxTokens(text, "html"));
+    expect(result!.covered).toBe(text.length);
+  });
+
   test("a code block with few tokens stops at the deadline in its parse", async () => {
     // A call with many arguments in a list item: few tokens to check the
     // time at, and a long parse.
@@ -628,6 +634,16 @@ describe("Markdown chunks", () => {
       "open at the end, after a cut in a paragraph",
       `${"words in a long paragraph\n".repeat(700)}\n${fence("  ")}  ${tail}\n`,
     ],
+    // The line of a paragraph at the first column is lazy: the paragraph
+    // and the fence after it stay in the item.
+    [
+      "before a lazy line in a nested item",
+      `- a\n  - b\n\n${fence("    ")}    \`\`\`\n\n    words\nlazy words\n\n    \`\`\`js\n    ${tail}\n    \`\`\`\n`,
+    ],
+    [
+      "open at the end, after a cut in one long line",
+      `${"word ".repeat(10_000)}\n\n${fence("  ")}  ${tail}\n`,
+    ],
     // A table after the list ends it there, also when the code has a line
     // over a chunk.
     ...(["let x = 1;\n".repeat(1500), `${"let x = 1; ".repeat(2000)}\n`].map((body, index) => [
@@ -711,6 +727,12 @@ describe("Markdown chunks", () => {
 
   test("a reference title with no end after long code does not stall the window", async () => {
     const text = `\`\`\`text\n${"line of text\n".repeat(40_000)}\`\`\`\n[ref]: /dest "open\n${"line\n".repeat(90_000)}\n# Title\n`;
+    const result = await withinTime(() => syntaxTokens(text, "markdown", { chars: text.length }));
+    expect(result).toBeDefined();
+  });
+
+  test("many short fences after long code take linear time", async () => {
+    const text = `- a\n  - b\n\n\t\`\`\`text\n${"\tline of text\n".repeat(40_000)}\t\`\`\`\n\n${"\t~~~\n\t~~~\n\n".repeat(47_000)}# After\n`;
     const result = await withinTime(() => syntaxTokens(text, "markdown", { chars: text.length }));
     expect(result).toBeDefined();
   });

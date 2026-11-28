@@ -179,8 +179,8 @@ function splitWords(line: string): string[] {
 
 /**
  * The command of the arguments of env, as env reads them: the first one
- * that is not an option, the argument of an option, or a variable
- * (`NAME=value`). A short option with an argument takes the rest of its
+ * that is not an option (`-` is one, as `-i`), the argument of an option,
+ * or a variable (`NAME=value`). A short option with an argument takes the rest of its
  * group, else the next argument (`-uCC`, `-iu NAME`); a long one takes what
  * follows its `=`, else the next argument.
  */
@@ -189,7 +189,7 @@ function envCommand(args: readonly string[]): string | undefined {
   /** Takes the argument of an option: `value`, or else the next one. An
    *  option that splits puts the words of its argument in the queue. */
   const take = (value: string | undefined, split: boolean) => {
-    const argument = value || queue.shift() || "";
+    const argument = value ?? queue.shift() ?? "";
     if (split) queue.unshift(...splitWords(argument));
   };
   while (queue.length > 0) {
@@ -202,8 +202,8 @@ function envCommand(args: readonly string[]): string | undefined {
     } else if (word.startsWith("-") && word.length > 1) {
       let at = 1;
       while (at < word.length && !ENV_SHORT.includes(word[at]!)) at++;
-      if (at < word.length) take(word.slice(at + 1), word[at] === "S");
-    } else if (!word.includes("=")) {
+      if (at < word.length) take(word.slice(at + 1) || undefined, word[at] === "S");
+    } else if (word !== "-" && !word.includes("=")) {
       return word;
     }
   }
@@ -238,9 +238,11 @@ export function languageOf(name: string, text: string): LanguageId | undefined {
   // its options and variables: `#!/usr/bin/env -S deno run`.
   if (command?.slice(command.lastIndexOf("/") + 1) === "env") {
     // Linux gives env all of the rest of the line as one argument, which
-    // `-S` splits; other systems give it the words at spaces.
+    // `-S` splits; other systems give it the words at spaces. All of the
+    // rest as the command (`python3 -I`) is one that only they run.
     const rest = line.slice(command.length).trim();
-    command = envCommand([rest]) ?? envCommand(rest.split(/[ \t]+/));
+    const linux = envCommand([rest]);
+    command = linux !== undefined && linux !== rest ? linux : envCommand(rest.split(/[ \t]+/));
   }
   if (command === undefined) return undefined;
   return own(INTERPRETERS, command.slice(command.lastIndexOf("/") + 1));

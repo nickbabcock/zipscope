@@ -67,17 +67,25 @@ function decode(value: string): string {
   );
 }
 
+/** A value without the ASCII white space at its ends, which is what HTML
+ *  trims. A scan: a regular expression for the end would retry at each
+ *  space of a run in the value. */
+function trimAscii(value: string): string {
+  const space = (at: number) => " \t\n\f\r".includes(value[at]!);
+  let from = 0;
+  let to = value.length;
+  while (from < to && space(from)) from++;
+  while (to > from && space(to - 1)) to--;
+  return value.slice(from, to);
+}
+
 /** The type of a script: the value of its `type` attribute in any case of
  *  letters, decoded, without parameters, in lower case. Undefined with
  *  none. */
 function typeOf(attrs: Record<string, string>): string | undefined {
   for (const [name, value] of Object.entries(attrs)) {
     if (name.toLowerCase() === "type") {
-      // HTML trims ASCII white space only.
-      return decode(value)
-        .split(";", 1)[0]!
-        .replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "")
-        .toLowerCase();
+      return trimAscii(decode(value).split(";", 1)[0]!).toLowerCase();
     }
   }
   return undefined;

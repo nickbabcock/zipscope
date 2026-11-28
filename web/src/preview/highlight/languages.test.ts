@@ -73,6 +73,10 @@ describe("languageOf", () => {
       "javascript",
     );
     expect(languageOf("bin/tool", "plain text")).toBeUndefined();
+    // Flags after the command, `-` (as `-i`) and an empty long argument.
+    expect(languageOf("bin/tool", "#!/usr/bin/env python3 -I\n")).toBe("python");
+    expect(languageOf("bin/tool", "#!/usr/bin/env -S - python3\n")).toBe("python");
+    expect(languageOf("bin/tool", "#!/usr/bin/env -S --argv0= python3\n")).toBe("python");
     // The name wins.
     expect(languageOf("bin/tool.rs", "#!/usr/bin/env python3\n")).toBe("rust");
   });

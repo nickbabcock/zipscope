@@ -91,17 +91,29 @@ function structureOf(tree: Tree, text: string, start: number) {
  *  (no link references and no tables). */
 type StructureParse = (from: number, to: number, long: boolean) => Tree;
 
-/** The first line from `from` to `to` that starts at the first column (no
- *  space), out of `code`: a block that ends any list item before it. */
-function firstColumn(
+/**
+ * The first line from `from` to `to`, out of `code`, that starts a table
+ * at the first column: a line with a `|`, then a delimiter row. A table
+ * ends the list items before it, but the linear parse does not know tables
+ * and reads one as more of them. `code` is in text order and does not
+ * overlap, so the search is linear.
+ */
+function tableStart(
   text: string,
   from: number,
   to: number,
   code: readonly [number, number][],
 ): number | undefined {
+  let span = 0;
   for (let at = from; at < to; at = nextLine(text, at)) {
-    const inCode = code.some(([start, end]) => start <= at && at < end);
-    if (/[^ \t\r\n]/.test(text[at] ?? "") && !inCode) return at;
+    if (!/[^ \t\r\n]/.test(text[at] ?? "")) continue;
+    while (span < code.length && code[span]![1] <= at) span++;
+    if (span < code.length && code[span]![0] <= at) continue;
+    const next = nextLine(text, at);
+    const row = text.slice(next, nextLine(text, next));
+    if (text.slice(at, next).includes("|") && row.includes("-") && /^[|: \t\r\n-]*$/.test(row)) {
+      return at;
+    }
   }
   return undefined;
 }
@@ -163,14 +175,13 @@ function chunkEnd(
     }
     const after = nextLine(text, start + inCode.to);
     if (!open(inCode)) {
-      // The next start after the code, or line at the first column (which
-      // the linear parse can read as more of a list, as a table that it does
-      // not know), or the end of the text: the text after the code in its
-      // containers stays in them. Or the line after the code, when more than
+      // The next start after the code, or table at the first column, or the
+      // end of the text: the text after the code in its containers stays in
+      // them. Or the line after the code, when more than
       // `CHUNK_MOST` comes between.
       const spans = code.map((node): [number, number] => [start + node.from, start + node.to]);
       const next =
-        [starts.find((at) => at >= after), firstColumn(text, after, end, spans)]
+        [starts.find((at) => at >= after), tableStart(text, after, end, spans)]
           .filter((at) => at !== undefined)
           .sort((a, b) => a - b)[0] ?? (end === text.length ? end : undefined);
       // The window grows until it shows `CHUNK_MOST` after the code.
@@ -195,8 +206,8 @@ export function* markdownChunks(text: string, parse: StructureParse): Generator<
     // A chunk that starts in a line goes on with a line of text that was
     // too long: it is cut again, with no parse of the rest of the line.
     else if (start > 0 && text[start - 1] !== "\n" && nextLine(text, start) - start > CHUNK_MOST) {
+      // It is in the same containers as the cut before it: `afterCut` stays.
       to = cutAt(text, start + CHUNK_MOST);
-      afterCut = true;
     } else {
       const end = chunkEnd(text, start, parse, afterCut);
       to = end.to;
