@@ -848,6 +848,44 @@ describe("Markdown chunks", () => {
     expect(links.length).toBe(200);
   });
 
+  test("a chunk in an item after a tab, a table or a paragraph goes on with it", async () => {
+    const count = (tokens: string[], token: string) =>
+      tokens.filter((each) => each === token).length;
+    // A tab after the indent of a nested item.
+    let tabbed = "- Project notes\n\t- Meeting log\n";
+    let notes = 0;
+    for (; tabbed.length < 80_000; notes++) {
+      tabbed += `\n\t  Note ${notes} with \`code\` [l](https://x.y)\n\n\t  \`\`\`py\n\t  x = ${notes}  # c\n\t  \`\`\`\n`;
+    }
+    expect(count(await spans(tabbed, "markdown", { ms: 60_000 }), "# c:comment")).toBe(notes);
+    // A table, also its rows after a cut.
+    const table = (rows: number) =>
+      `| name | value | note |\n| --- | ---: | --- |\n${"| row | 1 | some `code` |\n".repeat(rows)}`;
+    const short = count(await spans(table(10), "markdown"), "|:meta");
+    expect(count(await spans(table(800), "markdown", { ms: 60_000 }), "|:meta")).toBe(
+      short + 4 * 790,
+    );
+    // A paragraph whose lines have an indent of 5.
+    const indented = `start\n${"     words of a long paragraph, [l](https://x.y)\n".repeat(900)}`;
+    expect(count(await spans(indented, "markdown", { ms: 60_000 }), "https://x.y:string")).toBe(
+      900,
+    );
+  });
+
+  test("a chunk after an item that a blank line ended is not in it", async () => {
+    let text = "";
+    while (text.length < 16_250) text += "para *e* `c` [l](https://x.y)\n\n";
+    text += `-\n\n  \`\`\`sh\n${"  $ cargo build --release # c\n".repeat(20)}  \`\`\`\n\n`;
+    text +=
+      "## Section\n\nSome *em* and `code` [l](https://x.y).\n\n```\n$ make build # c\n```\n\n".repeat(
+        60,
+      );
+    // The fence is out of the empty item, and has no language.
+    const tokens = await spans(text, "markdown", { ms: 60_000 });
+    expect(tokens.filter((token) => token.startsWith("$ cargo"))).toEqual([]);
+    expect(tokens.filter((token) => token === " Section:keyword").length).toBe(60);
+  });
+
   test("pipe lines in a deep quote after long code take linear time", () => {
     const text = `- a\n\n  \`\`\`js\n${"  let x = 1;\n".repeat(40_000)}  \`\`\`\n\n  ${"> ".repeat(4000)}prose\n${"a | b\n".repeat(100_000)}`;
     const started = performance.now();

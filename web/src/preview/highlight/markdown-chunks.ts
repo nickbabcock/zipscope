@@ -73,38 +73,52 @@ function structureOf(tree: Tree, source: string, skip: number) {
   return { starts, code };
 }
 
+/** The blocks of text that a chunk which starts in them goes on with. */
+const TEXT = new Set(["Paragraph", "SetextHeading1", "SetextHeading2", "Task", "Table"]);
+
+/** The start of a line up to `at`, with its marks as spaces but for quote
+ *  marks: the start of a line that goes on in the same containers. */
+const blankOf = (prefix: string) => prefix.replace(/[^\s>]/g, " ");
+
 /**
- * The context of a chunk that starts at `at` of a window: for each list
- * item that holds it, the start of the line of its mark up to its text
+ * The context of a chunk that starts at `at` of a window. For each list
+ * item that holds it: the start of the line of its mark up to its text
  * (with the quote marks and the indent of the items around it) and a
- * paragraph `x`, then a blank line in the same quotes; or with `inText`
- * (the chunk starts in a paragraph) no blank line after the last, so that
- * its lines go on with that paragraph. An item holds `at` when only blank
- * lines (which the parse leaves out of it) and quote marks come between.
- * Empty with no item.
+ * paragraph, then a blank line in the same quotes. With `inText` (a cut in
+ * a block of text), then the start of that block: a paragraph, or the
+ * first two rows of a table, which the lines of the chunk go on with.
  */
 function contextAt(tree: Tree, source: string, at: number, inText: boolean): string {
-  const lines: string[] = [];
+  let context = "";
   for (let node = tree.topNode; ;) {
     let child = node.lastChild;
     while (child !== null && (child.from >= at || MARKS.has(child.name))) child = child.prevSibling;
-    if (child === null || !CONTAINERS.has(child.name)) break;
-    if (!/^[\s>]*$/.test(source.slice(child.to, at))) break;
+    if (child === null) break;
+    // A block that goes on after `at` holds it; at a cut in text also one
+    // that only blank lines and quote marks come after, which the parse
+    // leaves out of it.
+    if (child.to <= at && !(inText && /^[\s>]*$/.test(source.slice(child.to, at)))) break;
+    if (inText && TEXT.has(child.name)) {
+      const lead = blankOf(source.slice(lineStart(source, child.from), child.from));
+      const rows = child.name === "Table" ? nextLine(source, nextLine(source, child.from)) : -1;
+      context += rows === -1 ? `${lead}x\n` : lead + source.slice(child.from, rows);
+      break;
+    }
+    if (!CONTAINERS.has(child.name)) break;
     const mark = child.name === "ListItem" ? child.getChild("ListMark") : null;
     if (mark !== null) {
       const text = mark.nextSibling;
       const sameLine = text !== null && text.from < nextLine(source, mark.to);
-      const prefix = source.slice(lineStart(source, mark.from), sameLine ? text.from : mark.to);
-      lines.push(/\s$/.test(prefix) ? prefix : `${prefix} `);
+      let prefix = source.slice(lineStart(source, mark.from), sameLine ? text.from : mark.to);
+      if (!/\s$/.test(prefix)) prefix += " ";
+      // Lezer takes an item whose line is not longer than the column of its
+      // text (a tab counts more columns than characters) as one with a
+      // blank first line, which a blank line ends.
+      const tabs = prefix.split("\t").length - 1;
+      context += `${prefix}${"x".repeat(1 + 3 * tabs)}\n${blankOf(prefix).trimEnd()}\n`;
     }
     node = child;
   }
-  let context = "";
-  lines.forEach((prefix, index) => {
-    context += `${prefix}x\n`;
-    if (index < lines.length - 1 || !inText)
-      context += `${prefix.replace(/[^\s>]/g, " ").trimEnd()}\n`;
-  });
   return context.length > CONTEXT_MOST ? "" : context;
 }
 
