@@ -29,6 +29,8 @@ const LINEAR = new Set([
   "CommentBlock",
   "ProcessingInstructionBlock",
 ]);
+/** The blocks of text in which Lezer can start a table. */
+const LEAVES = new Set(["Paragraph", "Task", "SetextHeading1", "SetextHeading2"]);
 /** The blocks whose blocks can start a chunk. */
 const CONTAINERS = new Set(["Document", "BulletList", "OrderedList", "ListItem", "Blockquote"]);
 /**
@@ -157,6 +159,21 @@ function quoteBase(text: string, at: number): number {
   }
 }
 
+/** The end of the spaces and tabs at `at`. */
+function blanks(text: string, at: number): number {
+  while (text[at] === " " || text[at] === "\t") at++;
+  return at;
+}
+
+/** The first `|` that is not escaped on the line of `at`, from `at`. */
+function firstPipe(text: string, at: number): number {
+  for (; at < text.length && text[at] !== "\n"; at++) {
+    if (text[at] === "|") return at;
+    if (text[at] === "\\") at++;
+  }
+  return at;
+}
+
 /**
  * The first line from `from` to `to`, out of `code`, that starts a table
  * that no list item holds, as Lezer reads a table that interrupts a
@@ -186,9 +203,17 @@ function tableStart(
     const cells = cellsOf(text.slice(base, next).replace(/\n$/, ""));
     if (cells === undefined) continue;
     const row = text.slice(next, nextLine(text, next)).replace(/\n$/, "");
-    const table = isDelimiterRow(row) && cellsOf(row.slice(base - at)) === cells;
-    const paragraph = paragraphOf(base + /^[ \t]*/.exec(text.slice(base, next))![0].length);
+    // The leaf of the line: its first `|` is in the text of the leaf, not
+    // in a list or quote mark.
+    const paragraph = paragraphOf(firstPipe(text, base));
     const first = paragraph === undefined || lineStart(text, paragraph) === at;
+    // Lezer reads a table in a paragraph only on a line with less than 4
+    // more columns of indent than the paragraph has.
+    const inside =
+      paragraph === undefined ||
+      first ||
+      blanks(text, base) - base < paragraph - quoteBase(text, lineStart(text, paragraph)) + 4;
+    const table = inside && isDelimiterRow(row) && cellsOf(row.slice(base - at)) === cells;
     const head = shallowText(text, at);
     if (table && (first || !piped.has(paragraph)) && /[^\s]/.test(text[head] ?? "")) return at;
     if (paragraph !== undefined && (first || table)) piped.add(paragraph);
@@ -265,7 +290,7 @@ function chunkEnd(
           node;
           node = node.parent
         ) {
-          if (node.name === "Paragraph") return start + node.from;
+          if (LEAVES.has(node.name)) return start + node.from;
         }
         return undefined;
       };

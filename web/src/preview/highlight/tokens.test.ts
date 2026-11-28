@@ -684,6 +684,12 @@ describe("Markdown chunks", () => {
       [">     prose\n a | b\n> | - |-\n", "> "],
       // The rows after a table in the item are more of it.
       ["    Results:\n    | x | y |\n    | - | - |\n| 1 | 2 |\n| - | - |\n", ""],
+      // The first line of an item or a quote in it, and a task or a setext
+      // heading, are the paragraph too.
+      ["  - Use a | b:\n| a | b |\n| - | - |\n", ""],
+      ["    > Use a | b:\n| a | b |\n| - | - |\n", ""],
+      ["  - [ ] Use a | b:\n| a | b |\n| - | - |\n", ""],
+      ["    Use a | b:\n| a | b |\n| - | - |\n    ===\n", ""],
     ].map(([lines, quote], index): [string, string] => {
       const item = `${quote}- a\n${quote}  - b\n${quote}\n`;
       const code = fence(`${quote}    `);
@@ -692,6 +698,11 @@ describe("Markdown chunks", () => {
         `${item}${code}${quote}    \`\`\`\n${quote}\n${lines}${quote}\n${quote}    \`\`\`js\n${quote}    ${tail}\n${quote}    \`\`\`\n`,
       ];
     }),
+    // A table indented 4 more than its paragraph is not one: the next is.
+    [
+      "before a table after one indented too far",
+      `- a\n  - b\n\n${fence("    ")}    \`\`\`\n\n    \`\`\`js\n    ${tail}\n    \`\`\`\n\n    prose\n        | a | b |\n        | - | - |\n| a | b |\n| - | - |\n${"| 1 | 2 |\n".repeat(2000)}`,
+    ],
     // A header with a space before it counts its cells from the line start.
     [
       "before a table with a space before its header",
