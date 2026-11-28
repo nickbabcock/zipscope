@@ -145,14 +145,43 @@ function takesNext(word: string): boolean {
   return false;
 }
 
+/**
+ * The words of a `#!` line, as `env -S` splits its string: at spaces and
+ * tabs, but not in quotes. Single quotes keep all; in double quotes, and
+ * out of quotes, a backslash keeps the next character.
+ */
+function splitWords(line: string): string[] {
+  const words: string[] = [];
+  let word: string | undefined;
+  let quote: string | undefined;
+  for (let at = 0; at < line.length; at++) {
+    const char = line[at]!;
+    if (quote === undefined && (char === " " || char === "\t")) {
+      if (word !== undefined) words.push(word);
+      word = undefined;
+    } else if (quote === undefined && (char === '"' || char === "'")) {
+      quote = char;
+      word ??= "";
+    } else if (char === quote) {
+      quote = undefined;
+    } else if (char === "\\" && quote !== "'" && at + 1 < line.length) {
+      word = (word ?? "") + line[++at];
+    } else {
+      word = (word ?? "") + char;
+    }
+  }
+  if (word !== undefined) words.push(word);
+  return words;
+}
+
 /** The command of the words after env: the first word that is not an
  *  option, an argument of an option or a variable (`NAME=value`). `-S`
  *  splits its string into words, also when the string is in the same word
- *  (`-Spython3`), and a word can be in quotes. */
+ *  (`-Spython3`). */
 function envCommand(words: string[]): string | undefined {
   const queue = [...words];
   while (queue.length > 0) {
-    const word = queue.shift()!.replace(/^(["'])(.*)\1$/, "$2");
+    const word = queue.shift()!;
     if (word.startsWith("-") && !word.startsWith("--")) {
       const split = /^-[^uCP]*?S(.+)$/.exec(word);
       if (split !== null) queue.unshift(split[1]!);
@@ -188,7 +217,7 @@ export function languageOf(name: string, text: string): LanguageId | undefined {
   }
   const shebang = /^#![ \t]*([^\r\n]*)/.exec(text.slice(0, 256));
   if (shebang === null) return undefined;
-  const words = shebang[1]!.split(/[ \t]+/).filter((word) => word !== "");
+  const words = splitWords(shebang[1]!);
   let command = words.shift();
   // `#!/usr/bin/env python3` names the interpreter after env, also after
   // its options and variables: `#!/usr/bin/env -S deno run`.

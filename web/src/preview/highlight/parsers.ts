@@ -3,8 +3,8 @@
 import type { Parser } from "@lezer/common";
 import type { LanguageId } from "./languages";
 
-/** The languages that have a parser of their own. The parser of Markdown
- *  needs the parsers of its code blocks at once: see `loadMarkdown`. */
+/** The languages that have a parser of their own. Markdown parses its
+ *  code blocks apart: see `tokens.ts`. */
 export type PlainLanguage = Exclude<LanguageId, "markdown">;
 
 const LOADERS: Record<PlainLanguage, () => Promise<Parser>> = {
@@ -42,11 +42,7 @@ export function loadParser(id: PlainLanguage): Promise<Parser> {
   return loading;
 }
 
-/** Loads the Markdown parser, with the parsers of the code blocks and the
- *  parser of its HTML. */
-export function loadMarkdown(
-  code: ReadonlyMap<LanguageId, Parser>,
-  html?: Parser,
-): Promise<Parser> {
-  return import("./markdown").then((m) => m.markdownParser(code, html));
+/** Loads the Markdown parser. */
+export function loadMarkdown(): Promise<Parser> {
+  return import("./markdown").then((m) => m.markdownParser());
 }

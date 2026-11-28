@@ -60,12 +60,25 @@ class MaskedInput implements Input {
     return this.input.length;
   }
 
+  /** A window of masked text, for `chunk`: the parse asks for a chunk at
+   *  the start of each range, and a range can be one short line. */
+  private window = "";
+  private windowFrom = -1;
+
   chunk(from: number): string {
-    return this.read(from, Math.min(this.length, from + 4096));
+    if (
+      this.windowFrom < 0 ||
+      from < this.windowFrom ||
+      from >= this.windowFrom + this.window.length
+    ) {
+      this.windowFrom = from;
+      this.window = this.read(from, Math.min(this.length, from + 65_536));
+    }
+    return this.window.slice(from - this.windowFrom);
   }
 
   read(from: number, to: number): string {
-    let text = this.input.read(from, to);
+    const text = this.input.read(from, to);
     // The first span that ends after `from`.
     let low = 0;
     let high = this.spans.length / 2;
@@ -74,13 +87,16 @@ class MaskedInput implements Input {
       if (this.spans[2 * middle + 1]! > from) high = middle;
       else low = middle + 1;
     }
+    // One pass: the text between the spans, and spaces in them.
+    let out = "";
+    let last = 0;
     for (let index = 2 * low; index < this.spans.length && this.spans[index]! < to; index += 2) {
       const start = Math.max(this.spans[index]!, from) - from;
       const end = Math.min(this.spans[index + 1]!, to) - from;
-      text =
-        text.slice(0, start) + text.slice(start, end).replace(/[^\r\n]/g, " ") + text.slice(end);
+      out += text.slice(last, start) + text.slice(start, end).replace(/[^\r\n]/g, " ");
+      last = end;
     }
-    return text;
+    return last === 0 ? text : out + text.slice(last);
   }
 }
 

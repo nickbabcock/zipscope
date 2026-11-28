@@ -284,18 +284,15 @@ describe("many comments", () => {
     expect(tokens).toContain('"k":name');
   });
 
-  test(
-    "a quoted code block of more lines than CODE_RANGES shows plain, at once",
-    { timeout: 20_000 },
-    async () => {
-      const text = `> \`\`\`json\n${"> // c\n".repeat(60_000)}> {"k": 1}\n> \`\`\`\n`;
-      const tokens = await spans(text, "markdown");
-      expect(tokens).not.toContain("// c:comment");
-      expect(tokens).not.toContain('"k":name');
-      // The marks of the quote keep their colors.
-      expect(tokens.filter((token) => token === ">:meta").length).toBeGreaterThan(60_000);
-    },
-  );
+  test("a quoted JSON code block of 60 000 lines gets its colors", async () => {
+    // Each line of a quote is a range of the code. The time is not the
+    // limit here: the counts are.
+    const text = `> \`\`\`json\n${"> // c\n".repeat(60_000)}> {"k": 1}\n> \`\`\`\n`;
+    const tokens = await spans(text, "markdown", { ms: 60_000 });
+    expect(tokens.filter((token) => token === "// c:comment")).toHaveLength(60_000);
+    expect(tokens).toContain('"k":name');
+    expect(tokens.filter((token) => token === ">:meta")).toHaveLength(60_003);
+  });
 });
 
 describe("time", () => {
@@ -321,12 +318,34 @@ describe("time", () => {
     expect(Array.from(result!.tokens.slice(0, 6))).toEqual([0, 1, 5, 1, 7, 1]);
   });
 
-  test("quoted HTML of more lines than CODE_RANGES shows plain", async () => {
-    const text = `> <div>\n${"> <span>x</span>\n".repeat(25_000)}> </div>\n`;
+  test("bare URLs in a long paragraph do not make the Markdown parse slow", async () => {
+    // 50 000 lines of URLs, one paragraph: 7.6 s to parse with the bare URL
+    // extension of GFM, which the parser leaves out. Thus the whole text
+    // gets its colors in the time limit.
+    const text = `# Links\n${"https://example.com/a/b?c=d\n".repeat(50_000)}<https://x.y>\n`;
+    const result = await syntaxTokens(text, "markdown");
+    expect(result!.covered).toBe(text.length);
     const tokens = await spans(text, "markdown");
-    // The HTML got the empty tree of the limit.
-    expect(tokens).not.toContain("span:name");
-    expect(tokens.filter((token) => token === ">:meta").length).toBeGreaterThan(25_000);
+    expect(tokens.slice(0, 2)).toEqual(["#:meta", " Links:keyword"]);
+    expect(tokens).toContain("https://x.y:string");
+    expect(tokens).not.toContain("https://example.com/a/b?c=d:string");
+  });
+
+  test("a code block with few tokens stops at the deadline in its parse", async () => {
+    // A call with many arguments in a list item: few tokens to check the
+    // time at, and a long parse.
+    const text = `# T\n\n- \`\`\`js\n  f(\n${`  ${"a, ".repeat(500)}\n`.repeat(990)}  )\n  \`\`\`\n`;
+    const result = await syntaxTokens(text, "markdown", { ms: 0 });
+    expect(result!.covered).toBeLessThan(text.length);
+    expect(result!.covered).toBeGreaterThan(text.indexOf("f("));
+    expect(Array.from(result!.tokens.slice(0, 6))).toEqual([0, 1, 5, 1, 3, 1]);
+  });
+
+  test("quoted HTML of 25 000 lines gets its colors", async () => {
+    const text = `> <div>\n${"> <span>x</span>\n".repeat(25_000)}> </div>\n`;
+    const tokens = await spans(text, "markdown", { ms: 60_000 });
+    expect(tokens.filter((token) => token === "span:name")).toHaveLength(50_000);
+    expect(tokens.filter((token) => token === ">:meta")).toHaveLength(25_002);
   });
 });
 
