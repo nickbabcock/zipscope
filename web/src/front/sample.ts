@@ -5,6 +5,21 @@
 // The archive also has two mild health findings that the tool detects:
 // one name occurs two times, and a few KiB of data follow the end record.
 // The same seed always gives the same archive.
+import { Content } from "./sample-content";
+import { APACHE } from "./sample-licenses";
+import {
+  catalog,
+  changelog,
+  config,
+  crateFiles,
+  jsonSchema,
+  migrations,
+  notice,
+  README,
+  security,
+} from "./sample-text";
+import type { Crate } from "./sample-text";
+import { script, shell, stylesheet } from "./sample-web";
 import { writeZip } from "./zip";
 import type { ZipEntry } from "./zip";
 
@@ -36,26 +51,6 @@ const APP_ICON = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="25
 </svg>
 `;
 
-/** A small seeded random number generator (mulberry32). */
-function random(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-const WORDS = (
-  "archive build config default demo entry error event file folder index " +
-  "layout load module option output panel parse path plugin read release " +
-  "render request result schema search session size state store stream " +
-  "string table theme tree update value view window worker write cache " +
-  "client server token query filter format header label limit offset"
-).split(" ");
-
 const LOCALES = (
   "ar bg ca cs da de el en_GB es et fi fr he hi hr hu id it ja ko lt lv nb " +
   "nl pl pt pt_BR ro ru sk sl sr sv th tr uk vi zh_CN zh_TW"
@@ -74,85 +69,6 @@ const ICONS = (
   "download edit file filter folder gear help home info link lock menu " +
   "open play refresh save search share star trash upload user"
 ).split(" ");
-
-/** The parts of a text generator and a binary generator, with one seed. */
-class Content {
-  private readonly next: () => number;
-  private readonly encoder = new TextEncoder();
-
-  constructor(seed: number) {
-    this.next = random(seed);
-  }
-
-  /** Fills `out` from `start` to `end` with random bytes, four bytes for
-   *  each random number. */
-  fill(out: Uint8Array, start: number, end: number): void {
-    for (let i = start; i < end; i += 4) {
-      const value = (this.next() * 4294967296) >>> 0;
-      out[i] = value;
-      if (i + 1 < end) out[i + 1] = value >>> 8;
-      if (i + 2 < end) out[i + 2] = value >>> 16;
-      if (i + 3 < end) out[i + 3] = value >>> 24;
-    }
-  }
-
-  int(low: number, high: number): number {
-    return low + Math.floor(this.next() * (high - low + 1));
-  }
-
-  word(): string {
-    return WORDS[this.int(0, WORDS.length - 1)]!;
-  }
-
-  hex(length: number): string {
-    let text = "";
-    for (let i = 0; i < length; i++) text += this.int(0, 15).toString(16);
-    return text;
-  }
-
-  /** Text of about `bytes` bytes, made of lines of words. */
-  text(bytes: number, prefix = ""): Uint8Array {
-    const lines: string[] = [prefix];
-    let length = prefix.length;
-    while (length < bytes) {
-      const words = this.int(4, 12);
-      let line = "";
-      for (let i = 0; i < words; i++) line += `${this.word()} `;
-      line += `${this.int(0, 9999)}`;
-      lines.push(line);
-      length += line.length + 1;
-    }
-    return this.encoder.encode(lines.join("\n"));
-  }
-
-  /** Bytes that compress a little: random bytes with runs of zeros and
-   *  repeated words, as in machine code. */
-  binary(bytes: number, noise = 0.6): Uint8Array {
-    const out = new Uint8Array(bytes);
-    let i = 0;
-    while (i < bytes) {
-      const run = this.int(16, 256);
-      const end = Math.min(bytes, i + run);
-      if (this.next() < noise) {
-        this.fill(out, i, end);
-        i = end;
-      } else if (this.next() < 0.5) {
-        i = end;
-      } else {
-        const word = this.encoder.encode(`${this.word()}_${this.word()}::${this.word()}`);
-        for (let k = 0; i < end; i++, k++) out[i] = word[k % word.length]!;
-      }
-    }
-    return out;
-  }
-
-  /** Bytes that do not compress, as in PNG or WOFF2 files. */
-  noise(bytes: number): Uint8Array {
-    const out = new Uint8Array(bytes);
-    this.fill(out, 0, bytes);
-    return out;
-  }
-}
 
 /** Returns the entries of the demo archive, in archive order. */
 export function sampleEntries(seed = 240): ZipEntry[] {
@@ -178,10 +94,10 @@ export function sampleEntries(seed = 240): ZipEntry[] {
   add("debug/demo-app.debug", c.binary(12 * 1024 * KiB, 0.4));
   add("debug/demo-app-helper.debug", c.binary(240 * KiB, 0.45));
   // A real picture, so the preview of the sample can show one.
-  add(SAMPLE_PICTURE.slice(ROOT.length + 1), new TextEncoder().encode(APP_ICON));
+  add(SAMPLE_PICTURE.slice(ROOT.length + 1), c.encode(APP_ICON));
 
   for (const name of ["app", "logging", "network", "plugins", "search", "storage", "theme"]) {
-    add(`config/defaults/${name}.toml`, c.text(c.int(1, 6) * KiB, `# ${name} defaults\n`));
+    add(`config/defaults/${name}.toml`, c.encode(config(c, name, c.int(1, 6) * KiB)));
   }
   for (const size of [16, 24, 32, 48, 64, 128, 256]) {
     for (const icon of ICONS) {
@@ -190,46 +106,76 @@ export function sampleEntries(seed = 240): ZipEntry[] {
     }
   }
   for (const locale of LOCALES) {
-    add(`share/locale/${locale}/LC_MESSAGES/demo-app.mo`, c.text(c.int(6, 18) * KiB));
+    add(`share/locale/${locale}/LC_MESSAGES/demo-app.mo`, catalog(c, locale, c.int(6, 18) * KiB));
   }
+  // The chunks import from each other, so their names come first. The first
+  // chunk is the entry of the app.
+  const scripts = new Map<string, number>();
   for (let i = 0; i < 140; i++) {
-    const kind = c.word();
-    add(`share/demo-app/web/static/js/${kind}-${c.hex(8)}.js`, c.text(c.int(2, 24) * KiB));
+    scripts.set(`${i === 0 ? "index" : c.word()}-${c.hex(8)}.js`, c.int(2, 24) * KiB);
   }
+  const chunks = [...scripts.keys()];
+  chunks.forEach((name, i) => {
+    // The entry imports its helpers from the second chunk.
+    const peers = i === 0 ? chunks.slice(1) : chunks.filter((peer) => peer !== name);
+    const code = script(c, scripts.get(name)!, peers, i % 4 !== 1);
+    add(`share/demo-app/web/static/js/${name}`, c.encode(code));
+  });
+  const styles: string[] = [];
   for (let i = 0; i < 18; i++) {
-    add(`share/demo-app/web/static/css/${c.word()}-${c.hex(8)}.css`, c.text(c.int(1, 20) * KiB));
+    const name = `${i === 0 ? "index" : c.word()}-${c.hex(8)}.css`;
+    styles.push(name);
+    const css = stylesheet(c, c.int(1, 20) * KiB, i === 0, i % 4 !== 1);
+    add(`share/demo-app/web/static/css/${name}`, c.encode(css));
   }
   for (const weight of ["regular", "italic", "medium", "semibold", "bold", "mono"]) {
     add(`share/demo-app/web/static/fonts/inter-${weight}.woff2`, c.noise(c.int(20, 60) * KiB));
   }
-  add("share/demo-app/web/index.html", c.text(3 * KiB, "<!doctype html>\n"));
-  for (let i = 1; i <= 64; i++) {
-    const number = String(i).padStart(4, "0");
-    add(
-      `share/demo-app/migrations/${number}_${c.word()}_${c.word()}.sql`,
-      c.text(c.int(1, 8) * KiB),
-    );
+  add("share/demo-app/web/index.html", c.encode(shell(c, chunks, styles)));
+  for (const [name, sql] of migrations(c, 64)) {
+    add(`share/demo-app/migrations/${name}`, c.encode(sql));
   }
   for (let i = 0; i < 36; i++) {
-    add(`share/demo-app/schemas/${c.word()}-${c.word()}.schema.json`, c.text(c.int(1, 12) * KiB));
+    const name = `${c.word()}-${c.word()}`;
+    add(
+      `share/demo-app/schemas/${name}.schema.json`,
+      c.encode(jsonSchema(c, name, c.int(1, 12) * KiB)),
+    );
   }
-  for (const doc of ["README.md", "CHANGELOG.md", "LICENSE", "NOTICE", "SECURITY.md"]) {
-    add(`share/doc/demo-app/${doc}`, c.text(c.int(2, 30) * KiB, `${doc}\n`));
-  }
-  // Each crate has one license file per version. Two versions of some
-  // crates are in the build.
-  for (const crate of CRATES) {
-    const versions = c.int(1, 3);
-    for (let v = 0; v < versions; v++) {
+  // Each crate has one license folder per version. Two or three versions of
+  // some crates are in the build.
+  const crates = new Map<string, Crate>();
+  for (const name of CRATES) {
+    for (let v = c.int(1, 3); v > 0; v--) {
       const version = `${c.int(0, 4)}.${c.int(0, 30)}.${c.int(0, 12)}`;
-      for (const file of ["LICENSE-MIT", "LICENSE-APACHE", "README.md", "Cargo.toml"]) {
-        add(`share/licenses/third-party/${crate}-${version}/${file}`, c.text(c.int(1, 5) * KiB));
-      }
+      crates.set(`${name}-${version}`, { name, version, dependencies: [] });
+    }
+  }
+  const builds = [...crates.values()];
+  for (const crate of builds) {
+    // A crate depends on one version of each other crate.
+    const others = new Map(
+      builds.filter((other) => other.name !== crate.name).map((other) => [other.name, other]),
+    );
+    const picked = c.some([...others.keys()], c.int(0, 4)).sort();
+    crate.dependencies = picked.map((name) => others.get(name)!);
+  }
+  const docs: [string, string][] = [
+    ["README.md", README],
+    ["CHANGELOG.md", changelog(c)],
+    ["LICENSE", APACHE],
+    ["NOTICE", notice(builds)],
+    ["SECURITY.md", security(c)],
+  ];
+  for (const [name, text] of docs) add(`share/doc/demo-app/${name}`, c.encode(text));
+  for (const [folder, crate] of crates) {
+    for (const [file, text] of crateFiles(c, crate)) {
+      add(`share/licenses/third-party/${folder}/${file}`, c.encode(text));
     }
   }
   // The packaging step added the changelog a second time.
-  const changelog = entries.find((entry) => entry.name === SAMPLE_DUPLICATE)!;
-  entries.push({ ...changelog });
+  const again = entries.find((entry) => entry.name === SAMPLE_DUPLICATE)!;
+  entries.push({ ...again });
   return entries;
 }
 

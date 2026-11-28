@@ -34,6 +34,24 @@ test("the sample is the same each time", () => {
   expect(crc32(second[10]!.data)).toBe(crc32(first[10]!.data));
 });
 
+test("the text files of the sample are in the format of their type", () => {
+  const entries = sampleEntries();
+  const text = (suffix: string) =>
+    entries
+      .filter((entry) => entry.name.endsWith(suffix))
+      .map((entry) => new TextDecoder().decode(entry.data));
+  for (const schema of text(".schema.json")) {
+    expect(JSON.parse(schema)).toMatchObject({ type: "object" });
+  }
+  for (const entry of entries.filter((next) => next.name.endsWith(".mo"))) {
+    // The magic number of a gettext catalog, little endian.
+    expect(new DataView(entry.data.buffer).getUint32(0, true)).toBe(0x950412de);
+  }
+  expect(text("index.html")[0]).toMatch(/^<!doctype html>/);
+  expect(text(".sql").every((sql) => /^(CREATE|ALTER|INSERT|UPDATE|DROP)/m.test(sql))).toBe(true);
+  expect(text("CHANGELOG.md")[0]).toContain("## [2.4.0] - 2026-09-14");
+});
+
 test("the sample is a release build with one space hog", () => {
   const entries = sampleEntries();
   expect(entries.length).toBeGreaterThan(500);
