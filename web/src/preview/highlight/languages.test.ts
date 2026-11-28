@@ -62,6 +62,9 @@ describe("languageOf", () => {
     // -a names argv[0]: the command is the word after its argument.
     expect(languageOf("bin/tool", "#!/usr/bin/env -S -a node python3\n")).toBe("python");
     expect(languageOf("bin/tool", "#!/usr/bin/env -S --argv0 node python3\n")).toBe("python");
+    // An -S in the string takes the next word as its string.
+    expect(languageOf("bin/tool", '#!/usr/bin/env -S -iS "python3 -I"\n')).toBe("python");
+    expect(languageOf("bin/tool", "#!/usr/bin/env -S -S 'python3 -I'\n")).toBe("python");
     expect(languageOf("bin/tool", "#!/usr/bin/env -S python3\\c -I\n")).toBe("python");
     expect(languageOf("bin/tool", "#!/usr/bin/env -iSnode\n")).toBe("javascript");
     // In `-uS` the argument of -u is "S".

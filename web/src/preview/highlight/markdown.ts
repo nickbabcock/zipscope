@@ -7,12 +7,19 @@ import type { Parser } from "@lezer/common";
 import { parser, Strikethrough, Table, TaskList } from "@lezer/markdown";
 import type { MarkdownMode } from "./markdown-mode";
 
-const LINKS = ["Link", "Image", "LinkEnd"];
-const INLINE = [...LINKS, "Emphasis", "InlineCode", "HTMLTag", "Escape", "Entity", "HardBreak"];
+const INLINE = [
+  "Link",
+  "Image",
+  "LinkEnd",
+  "Emphasis",
+  "InlineCode",
+  "HTMLTag",
+  "Escape",
+  "Entity",
+  "HardBreak",
+];
 
 export function markdownParser(mode: MarkdownMode): Parser {
   if (mode === "minimal") return parser.configure([Table, TaskList, { remove: INLINE }]);
-  if (mode === "noLinks")
-    return parser.configure([Table, TaskList, Strikethrough, { remove: LINKS }]);
   return parser.configure([Table, TaskList, Strikethrough]);
 }

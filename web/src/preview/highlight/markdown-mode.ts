@@ -1,38 +1,137 @@
-// Which Markdown parser a text gets. The links of Markdown take time in
-// n * n in one paragraph with many brackets (`[` or `]`: a paragraph of
-// 64 000 `[a]` takes minutes), all in one step of the parse, which the time
-// limit cannot stop. A text with such a paragraph gets no links. The
-// paragraphs come from a first parse with no inline syntax, which takes
-// linear time, so they are the paragraphs of the parser itself.
-import type { Tree } from "@lezer/common";
+// The Markdown parsers, and the chunks that a Markdown text parses in.
+//
+// One step of the Markdown parse handles a whole block, and some blocks
+// take time in n * n in their size: the links of a paragraph with many
+// brackets, emphasis marks with no match, a reference title with no end
+// (a paragraph of 64 000 `[a]` takes minutes). The time limit cannot stop
+// a step, so a text parses in chunks of about 4 KiB, from the start of a
+// block, and no chunk is over 16 KiB: a block that is larger parses in
+// parts, which can change the colors where it is cut. The time limit is
+// checked between the chunks.
 
-/** The Markdown parsers: all, without links, or without any inline syntax
- *  (the first parse, and a retry after a parse that ran out of time). */
-export type MarkdownMode = "full" | "noLinks" | "minimal";
+/** The Markdown parsers: all, or without any inline syntax (a retry, after
+ *  a parse that ran out of the time of the UI). */
+export type MarkdownMode = "full" | "minimal";
 
-/** The most brackets of one paragraph for the links to parse. 1000 take
- *  about 50 ms. */
-export const PARAGRAPH_BRACKETS = 1000;
+/** The size of a chunk where a block can start a new one. */
+export const CHUNK_CHARS = 4096;
+/** The most characters of a chunk, but in fenced code or raw HTML, whose
+ *  parse is linear. */
+export const CHUNK_MOST = 16_384;
 
-/** The nodes of a tree with no inline syntax that hold the inline text of
- *  more than one line. */
-const INLINE_BLOCKS = new Set(["Paragraph", "SetextHeading1", "SetextHeading2"]);
+/** A fence that opens a code block: three or more ` (with no ` in its
+ *  info string) or ~, after spaces, which give its indent. */
+const OPEN_FENCE = /^( *)(`{3,}(?=[^`]*$)|~{3,})/;
+/** A list marker and its spaces: the text after it is the item. */
+const LIST_MARKER = /^ *(?:[-*+]|\d{1,9}[.)]) +/;
+/** A line of raw HTML that goes on to its end mark, also over blank lines. */
+const OPEN_RAW = /^ {0,3}<(script|pre|style|textarea)(?:[\s>]|$)|^ {0,3}<!--/i;
 
-/** The most brackets (`[` and `]`) in one paragraph of `tree`, a parse of
- *  `text` with no inline syntax. */
-export function paragraphBrackets(tree: Tree, text: string): number {
-  let most = 0;
-  tree.iterate({
-    enter: (node) => {
-      if (!INLINE_BLOCKS.has(node.name)) return undefined;
-      let count = 0;
-      for (let at = node.from; at < node.to; at++) {
-        const code = text.charCodeAt(at);
-        if (code === 0x5b || code === 0x5d) count++;
+/** The count of the quote marks at the start of a line, and the rest. */
+function unquote(line: string): { depth: number; rest: string } {
+  let depth = 0;
+  let rest = line;
+  for (let mark = /^ {0,3}> ?/.exec(rest); mark !== null; mark = /^ {0,3}> ?/.exec(rest)) {
+    depth++;
+    rest = rest.slice(mark[0].length);
+  }
+  return { depth, rest };
+}
+
+/** The spaces at the start of a line. */
+const indentOf = (line: string) => /^ */.exec(line)![0].length;
+
+/** A code block or raw HTML that is open: it ends on a line for which
+ *  `closes` is true. */
+type Open = { closes: (line: string) => boolean };
+
+/** The code block or raw HTML that a line opens, or undefined. */
+function openerOf(line: string): Open | undefined {
+  const { depth, rest: quoted } = unquote(line);
+  const marker = LIST_MARKER.exec(quoted)?.[0] ?? "";
+  const rest = quoted.slice(marker.length);
+  const fence = OPEN_FENCE.exec(rest);
+  if (fence !== null && fence[1]!.length <= 3) {
+    const sign = fence[2]![0]!;
+    const length = fence[2]!.length;
+    // In a list item, the code is in the item: a line with less indent
+    // ends the item and the code.
+    const item = marker.length;
+    const close = new RegExp(`^ *\\${sign}{${length},}[ \t]*$`);
+    return {
+      closes: (next) => {
+        const { depth: nextDepth, rest: nextRest } = unquote(next);
+        // The end of the quote ends the code in it.
+        if (nextDepth < depth) return true;
+        if (item > 0 && /\S/.test(nextRest) && indentOf(nextRest) < item) return true;
+        return close.test(nextRest) && indentOf(nextRest) <= item + 3;
+      },
+    };
+  }
+  const raw = OPEN_RAW.exec(rest);
+  if (raw === null) return undefined;
+  const mark = raw[1] === undefined ? "-->" : `</${raw[1].toLowerCase()}>`;
+  // The mark can be on the same line.
+  if (rest.toLowerCase().includes(mark, raw[0].length)) return undefined;
+  return {
+    closes: (next) => unquote(next).depth < depth || next.toLowerCase().includes(mark),
+  };
+}
+
+/** The end of a cut at `at`, or before it when that would split a
+ *  surrogate pair. */
+function cutAt(text: string, at: number): number {
+  const code = text.charCodeAt(at - 1);
+  return code >= 0xd800 && code <= 0xdbff ? at - 1 : at;
+}
+
+/**
+ * The chunks of a Markdown text, as [from, to] pairs that follow each
+ * other. A chunk ends before a line that starts at its first column after a
+ * blank line, once it has `CHUNK_CHARS`; or anywhere past `CHUNK_MOST`. A
+ * chunk does not end in fenced code or raw HTML.
+ */
+export function markdownChunks(text: string): [number, number][] {
+  const chunks: [number, number][] = [];
+  let start = 0;
+  /** The code block or raw HTML that is open. */
+  let open: Open | undefined;
+  let blank = false;
+  let at = 0;
+  while (at < text.length) {
+    const feed = text.indexOf("\n", at);
+    const end = feed === -1 ? text.length : feed + 1;
+    const line = text.slice(at, feed === -1 ? text.length : feed);
+    if (open === undefined && at > start) {
+      const size = at - start;
+      if ((blank && /^\S/.test(line) && size >= CHUNK_CHARS) || size >= CHUNK_MOST) {
+        chunks.push([start, at]);
+        start = at;
       }
-      if (count > most) most = count;
-      return false;
-    },
-  });
-  return most;
+    }
+    if (open !== undefined && open.closes(line)) {
+      // A closing fence ends the code. A line that ends it otherwise (the
+      // end of its quote or of its list item) is a line of its own, which
+      // can open another block.
+      const fence = /^ *(?:`{3,}|~{3,})[ \t]*$/.test(unquote(line).rest);
+      open = fence || !/\S/.test(line) ? undefined : openerOf(line);
+    } else if (open === undefined) {
+      open = openerOf(line);
+      // A line that goes past the most starts a chunk, and a line longer
+      // than the most is cut too, but not one that opens a code block.
+      if (open === undefined && end - start > CHUNK_MOST && at > start) {
+        chunks.push([start, at]);
+        start = at;
+      }
+      while (open === undefined && end - start > CHUNK_MOST) {
+        const cut = cutAt(text, start + CHUNK_MOST);
+        chunks.push([start, cut]);
+        start = cut;
+      }
+    }
+    blank = /^\s*$/.test(line);
+    at = end;
+  }
+  if (start < text.length || chunks.length === 0) chunks.push([start, text.length]);
+  return chunks;
 }

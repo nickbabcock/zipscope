@@ -2,8 +2,8 @@ import { describe, expect, test } from "vitest";
 import type { LanguageId } from "./languages";
 import { SYNTAX_CLASSES, syntaxPrefix } from "./syntax";
 import { commentSpans } from "./jsonc";
-import { PARAGRAPH_BRACKETS } from "./markdown-mode";
-import { markdownMode, syntaxTokens } from "./tokens";
+import { CHUNK_CHARS, CHUNK_MOST, markdownChunks } from "./markdown-mode";
+import { syntaxTokens } from "./tokens";
 
 /** The tokens of a text, as "text:class" with no "zs-". */
 async function spans(text: string, language: LanguageId, limits = {}): Promise<string[]> {
@@ -442,6 +442,21 @@ describe("order in quotes", () => {
     }
   });
 
+  test("a stop in the HTML of PHP keeps the colors of the PHP before it", async () => {
+    // The HTML of PHP is a mixed parse in a mixed parse: it says 0 as its
+    // position, and the stop goes to the furthest point that was known.
+    const text = `<?php echo 42; ?>\n${'<div class="x"><script>let a = 1;</script></div>\n'.repeat(40_000)}`;
+    const result = await syntaxTokens(text, "php", { ms: 20, chars: text.length });
+    expect(result!.covered).toBeGreaterThan(text.indexOf("42") + 2);
+    expect(Array.from(result!.tokens.slice(0, 9))).toEqual([0, 5, 5, 6, 10, 1, 11, 13, 3]);
+  });
+
+  test("many scripts in one HTML text end with their colors, also after a stop", async () => {
+    const text = `<h1>Title</h1>\n${"<script>0</script>\n".repeat(105_000)}`;
+    const result = await syntaxTokens(text, "html", { chars: text.length });
+    expect(result!.tokens.slice(0, 3)).toEqual(new Uint32Array([1, 3, 4]));
+  });
+
   test("a stop in the outer HTML parse keeps the colors before it", async () => {
     // While the outer grammar of a mixed parse runs, its position says 0.
     // 2 MiB of HTML takes far more than 5 ms to parse, so the deadline is
@@ -458,47 +473,107 @@ describe("order in quotes", () => {
   });
 });
 
-describe("Markdown links", () => {
-  test("a paragraph with many brackets gets no links, so its parse is not slow", async () => {
-    // One paragraph of 60 000 links: minutes with the links of Markdown.
-    const text = `# Links\n${"[x](https://x.y)\n".repeat(60_000)}`;
-    expect(await markdownMode(text, false)).toBe("noLinks");
-    const result = await syntaxTokens(text, "markdown");
-    expect(result!.covered).toBe(text.length);
-    const tokens = await spans(text, "markdown");
-    expect(tokens.slice(0, 2)).toEqual(["#:meta", " Links:keyword"]);
-    expect(tokens).not.toContain("https://x.y:string");
+describe("Markdown chunks", () => {
+  /** The chunks follow each other over all of the text. */
+  const whole = (text: string, chunks: [number, number][]) => {
+    expect(chunks[0]![0]).toBe(0);
+    expect(chunks.at(-1)![1]).toBe(text.length);
+    for (let index = 1; index < chunks.length; index++) {
+      expect(chunks[index]![0]).toBe(chunks[index - 1]![1]);
+    }
+  };
+
+  test("a chunk ends before a block at the first column, after a blank line", () => {
+    const block = `${"word ".repeat(100)}\n\n`;
+    const text = block.repeat(40);
+    const chunks = markdownChunks(text);
+    whole(text, chunks);
+    for (const [from, to] of chunks.slice(0, -1)) {
+      expect(to - from).toBeGreaterThanOrEqual(CHUNK_CHARS);
+      expect(to % block.length).toBe(0);
+    }
+    // An indented line goes on with the block before it (a list item).
+    const list = `- a\n\n${"  more\n\n".repeat(1000)}`;
+    expect(
+      markdownChunks(list).every(
+        ([from]) => from === 0 || list[from - 2] !== "\n" || list[from] !== " ",
+      ),
+    ).toBe(true);
   });
 
-  test("the paragraphs are those of the parser", async () => {
-    const many = PARAGRAPH_BRACKETS + 10;
-    // Each list item is a paragraph.
-    expect(await markdownMode("- [x](https://x.y)\n".repeat(many), false)).toBe("full");
-    // Lines of `|` with no delimiter row, or of `#` with no space, are one
-    // paragraph; so are the lines after a fence that the end of a quote
-    // closed.
-    expect(await markdownMode("| [a]\n".repeat(many), false)).toBe("noLinks");
-    expect(await markdownMode("##invalid [a]\n".repeat(many), false)).toBe("noLinks");
-    expect(await markdownMode(`> \`\`\`\n> code\n\n${"[a]\n".repeat(many)}`, false)).toBe(
-      "noLinks",
-    );
-    // A `]` counts too: each one looks back over the paragraph.
-    expect(await markdownMode("`x` ]\n".repeat(many), false)).toBe("noLinks");
-    // The brackets of code do not count: fenced, in a list item, in a
-    // longer fence, or in a tilde fence with a longer fence line in it.
-    const sample = "[".repeat(1005);
-    expect(await markdownMode(`\`\`\`json\n${sample}\n\`\`\`\n`, false)).toBe("full");
-    expect(await markdownMode(`- \`\`\`json\n  ${sample}\n  \`\`\`\n`, false)).toBe("full");
-    expect(await markdownMode(`~~~\n~~~~sample\n${sample}\n~~~\n`, false)).toBe("full");
-    expect(await markdownMode("a", true)).toBe("minimal");
+  test("a chunk does not end in fenced code in a quote or a list item", () => {
+    const lines = (prefix: string) => `${prefix}x\n`.repeat(5000);
+    for (const text of [
+      `> \`\`\`js\n${lines("> ")}> \`\`\`\n\nafter\n`,
+      `- \`\`\`js\n${lines("  ")}  \`\`\`\n\nafter\n`,
+    ]) {
+      const chunks = markdownChunks(text);
+      whole(text, chunks);
+      expect(chunks[0]![1]).toBeGreaterThanOrEqual(text.indexOf("after") - 1);
+    }
+    // The end of the quote ends its code: the text after it is cut.
+    const ended = `> \`\`\`\n> x\n\n${"y\n".repeat(20_000)}`;
+    expect(markdownChunks(ended).length).toBeGreaterThan(1);
+  });
+
+  test("a chunk does not end in fenced code or raw HTML", () => {
+    const code = "x\n\ny\n".repeat(5000);
+    for (const [open, close] of [
+      ["```js\n", "```\n"],
+      ["~~~\n", "~~~~\n"],
+      ["<script>\n", "</script>\n"],
+      ["<!--\n", "-->\n"],
+    ] as const) {
+      const text = `${open}${code}${close}\nafter\n`;
+      const chunks = markdownChunks(text);
+      whole(text, chunks);
+      expect(chunks[0]![1]).toBeGreaterThanOrEqual(text.indexOf("after") - 1);
+    }
+    // A fence of ``` with a ` in its info string opens nothing.
+    const notFence = `\`\`\` a\`b\n${"x\n".repeat(20_000)}`;
+    expect(markdownChunks(notFence).length).toBeGreaterThan(1);
+  });
+
+  test("a block or a line over the most is cut, not between a surrogate pair", () => {
+    const paragraph = "[a] ".repeat(60_000);
+    const chunks = markdownChunks(paragraph);
+    whole(paragraph, chunks);
+    for (const [from, to] of chunks) expect(to - from).toBeLessThanOrEqual(CHUNK_MOST);
+    const emoji = "😀".repeat(20_000);
+    for (const [from] of markdownChunks(emoji)) expect(from % 2).toBe(0);
+  });
+
+  // Each of these takes time in n * n in one block: with chunks, the whole
+  // text gets its colors.
+  const heavy: [string, string][] = [
+    ["a paragraph of links", `[x](https://x.y)\n`.repeat(60_000)],
+    ["a reference title with no end", `[ref]: /dest "open\n${"line\n".repeat(60_000)}`],
+    ["emphasis marks with no match", "x* ".repeat(100_000)],
+    ["a task item of brackets", `- [ ] ${"[a] ".repeat(60_000)}\n`],
+    ["a table cell of brackets", `| a |\n| - |\n| ${"[a] ".repeat(60_000)}|\n`],
+    ["a heading of brackets", `# ${"[a] ".repeat(60_000)}\n`],
+    ["closing brackets after code", "`x` ]\n".repeat(60_000)],
+  ];
+  for (const [label, body] of heavy) {
+    test(`${label} gets its colors, all of the text`, async () => {
+      const text = `# Title\n\n${body}`;
+      const result = await syntaxTokens(text, "markdown", { ms: 60_000 });
+      expect(result!.covered).toBe(text.length);
+      expect(Array.from(result!.tokens.slice(0, 6))).toEqual([0, 1, 5, 1, 7, 1]);
+    });
+  }
+
+  test("the links of a large paragraph keep their colors", async () => {
+    const text = `${"[x](https://x.y)\n".repeat(60_000)}`;
+    const tokens = await spans(text, "markdown", { ms: 60_000 });
+    // About all: a link that a cut splits loses its colors.
+    expect(tokens.filter((token) => token === "https://x.y:string").length).toBeGreaterThan(59_900);
   });
 
   test("links in list items keep their colors", async () => {
-    const list = "- [x](https://x.y)\n".repeat(PARAGRAPH_BRACKETS + 10);
+    const list = "- [x](https://x.y)\n".repeat(2000);
     const tokens = await spans(list, "markdown");
-    expect(tokens.filter((token) => token === "https://x.y:string")).toHaveLength(
-      PARAGRAPH_BRACKETS + 10,
-    );
+    expect(tokens.filter((token) => token === "https://x.y:string").length).toBeGreaterThan(1990);
   });
 
   test("a JSON sample with many brackets leaves the links of the text", async () => {

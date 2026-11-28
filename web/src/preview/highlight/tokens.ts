@@ -13,8 +13,7 @@ import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { fenceLanguage } from "./languages";
 import type { LanguageId } from "./languages";
 import { JsoncParser } from "./jsonc";
-import { paragraphBrackets, PARAGRAPH_BRACKETS } from "./markdown-mode";
-import type { MarkdownMode } from "./markdown-mode";
+import { markdownChunks } from "./markdown-mode";
 import { loadMarkdown, loadParser } from "./parsers";
 import type { PlainLanguage } from "./parsers";
 import { SYNTAX_TOKENS, syntaxPrefix } from "./syntax";
@@ -90,22 +89,31 @@ class TokenList {
   }
 }
 
+/** How often a parse checks the time and where it is. Each check of a
+ *  mixed parse walks its nested parses. */
+const CHECK_MS = 20;
+
 /**
- * Where a parse is. A mixed parse (HTML with its scripts) says 0 while the
- * parse of its outer grammar runs, in @lezer/common 1.5.7: then the
- * position of that parse is the one to stop at, not 0, which would drop
- * the whole tree.
+ * Where a parse is, past `start`, or undefined when it does not say. A
+ * mixed parse (HTML with its scripts) says 0 while the parse of its outer
+ * grammar runs, in @lezer/common 1.5.7: then that parse says. A mixed
+ * parse in a mixed parse (the HTML of PHP) says 0 with no outer parse to
+ * ask.
  */
-function progress(parse: PartialParse): number {
+function progress(parse: PartialParse, start: number): number | undefined {
+  if (parse.parsedPos > start) return parse.parsedPos;
   const base = (parse as { baseParse?: PartialParse | null }).baseParse;
-  return parse.parsedPos === 0 && base ? base.parsedPos : parse.parsedPos;
+  return base && base.parsedPos > start ? base.parsedPos : undefined;
 }
 
 /**
- * Parses until the deadline: then the parse stops where it is. Returns the
- * tree and, when the parse stopped, the position where it did. A nested
- * parse (a script in HTML) can stop before the end of the tree of the
- * parse around it, so the tree length does not say it.
+ * Parses until the deadline: then the parse stops where it is. A nested
+ * parse can start before the stop (a script that the outer parse read past
+ * before the deadline): the stop moves back to it. When the parse does not
+ * say where it is, the stop is at the furthest point that it said. Returns
+ * the tree and, when the parse stopped, the position where it did: a
+ * nested parse can stop before the end of the tree of the parse around it,
+ * so the tree length does not say it.
  */
 function parseUntil(
   parser: Parser,
@@ -113,23 +121,47 @@ function parseUntil(
   ranges: readonly { from: number; to: number }[] | undefined,
   deadline: number,
 ): { tree: Tree; stopped: number | undefined } {
+  const start = ranges?.[0]?.from ?? 0;
   const parse = parser.startParse(text, [], ranges);
-  let tree = parse.advance();
   let stopped: number | undefined;
-  while (tree === null) {
-    if (performance.now() > deadline) {
-      // A nested parse can start after the stop, at a lower position (a
-      // script that the stop is after): the stop moves back to it. A stop
-      // can only move back.
-      const at = Math.max(progress(parse), ranges?.[0]?.from ?? 0);
-      if (stopped === undefined || at < stopped) {
-        stopped = at;
-        parse.stopAt(at);
-      }
+  let furthest = start;
+  let check = 0;
+  for (;;) {
+    const tree = parse.advance();
+    if (tree !== null) return { tree, stopped };
+    const now = performance.now();
+    if (now < check) continue;
+    check = now + CHECK_MS;
+    const at = progress(parse, start);
+    if (at !== undefined && stopped === undefined) furthest = Math.max(furthest, at);
+    if (now <= deadline) continue;
+    // A stop can only move back.
+    const stop = at ?? furthest;
+    if (stopped === undefined || stop < stopped) {
+      stopped = stop;
+      parse.stopAt(stop);
     }
-    tree = parse.advance();
   }
-  return { tree, stopped };
+}
+
+/** A time limit that a job spends in steps. */
+class Budget {
+  constructor(private left: number) {}
+
+  /** The deadline of a step that starts now. */
+  deadline(): number {
+    return performance.now() + this.left;
+  }
+
+  /** Runs a step and takes its time. */
+  spend<T>(step: () => T): T {
+    const started = performance.now();
+    try {
+      return step();
+    } finally {
+      this.left -= performance.now() - started;
+    }
+  }
 }
 
 type Span = { from: number; to: number };
@@ -218,11 +250,11 @@ function leftOver(node: SyntaxNode): Span[] {
 
 /** The parts of a Markdown tree in other languages, in order. A fenced
  *  block gets its language from its info string, for at most
- *  `FENCE_LANGUAGES` languages; HTML (also an HTML comment block, with the
- *  markup after it on its line) does not count. */
-function blocksOf(tree: Tree, text: string): Block[] {
+ *  `FENCE_LANGUAGES` languages (in `fences`, over all the chunks of a
+ *  text); HTML (also an HTML comment block, with the markup after it on its
+ *  line) does not count. */
+function blocksOf(tree: Tree, text: string, fences: Set<PlainLanguage>): Block[] {
   const blocks: Block[] = [];
-  const fences = new Set<PlainLanguage>();
   tree.iterate({
     enter: (ref) => {
       if (ref.name === "HTMLBlock" || ref.name === "HTMLTag" || ref.name === "CommentBlock") {
@@ -249,29 +281,6 @@ function blocksOf(tree: Tree, text: string): Block[] {
 }
 
 /**
- * The Markdown parser for a text: with `minimal`, none of the inline
- * syntax; else none of the links when a paragraph has more than
- * `PARAGRAPH_BRACKETS` brackets, which a first parse with no inline syntax
- * finds in half of `ms`. When that parse runs out of time, the text gets no
- * links.
- */
-export async function markdownMode(
-  text: string,
-  minimal: boolean,
-  ms = SYNTAX_MS,
-): Promise<MarkdownMode> {
-  if (minimal) return "minimal";
-  const probe = parseUntil(
-    await loadMarkdown("minimal"),
-    text,
-    undefined,
-    performance.now() + ms / 2,
-  );
-  if (probe.stopped !== undefined) return "noLinks";
-  return paragraphBrackets(probe.tree, text) > PARAGRAPH_BRACKETS ? "noLinks" : "full";
-}
-
-/**
  * The tokens of `text`. Undefined when the parser cannot load or the parse
  * fails, for example when a deep nesting overflows the stack: then the text
  * shows plain.
@@ -290,7 +299,6 @@ export async function syntaxTokens(
 ): Promise<SyntaxTokens | undefined> {
   const prefix = syntaxPrefix(text, limits.chars);
   const ms = limits.ms ?? SYNTAX_MS;
-  const colorMs = limits.colorMs ?? ms;
   const tokens = new TokenList(limits.tokens ?? SYNTAX_TOKENS);
   /** The comments of JSON, which the JSON parser has no tokens for. */
   const comments: number[] = [];
@@ -298,64 +306,89 @@ export async function syntaxTokens(
   try {
     parser =
       language === "markdown"
-        ? await loadMarkdown(await markdownMode(prefix, limits.minimal === true, ms))
+        ? await loadMarkdown(limits.minimal === true ? "minimal" : "full")
         : await plainParser(language, comments);
   } catch {
     return undefined;
   }
+  // The parse, and the colors (with the parse of the parts of Markdown),
+  // each have their own time. It starts when the parser has loaded.
+  const parseTime = new Budget(ms);
+  const colorTime = new Budget(limits.colorMs ?? ms);
   let covered = prefix.length;
   /** Where the tokens that a stop leaves out can start before the stop. */
   let gap = Infinity;
   /** Takes the comments that the last parse found. */
   const taken = () => comments.splice(0, comments.length);
   try {
-    // The parse, then the colors (with the parse of the parts of Markdown),
-    // have their own time. It starts when the parser has loaded.
-    const { tree, stopped } = parseUntil(parser, prefix, undefined, performance.now() + ms);
-    covered = Math.min(covered, tree.length, stopped ?? Infinity);
-    tokens.deadline = performance.now() + colorMs;
     if (language !== "markdown") {
+      const { tree, stopped } = parseTime.spend(() =>
+        parseUntil(parser, prefix, undefined, parseTime.deadline()),
+      );
+      covered = Math.min(covered, tree.length, stopped ?? Infinity);
+      tokens.deadline = colorTime.deadline();
       const before = commentsIn(taken(), tokens);
       colors(tree, 0, tokens, {}, before);
       before(covered);
     } else {
-      const parts: (Block & { parser: Parser })[] = [];
       // A parser that does not load leaves its part plain.
       const parsers = new Map<PlainLanguage, Parser | undefined>();
-      for (const block of blocksOf(tree, prefix)) {
-        if (!parsers.has(block.id)) {
-          parsers.set(block.id, await plainParser(block.id, comments).catch(() => undefined));
+      const fences = new Set<PlainLanguage>();
+      for (const [from, to] of markdownChunks(prefix)) {
+        const chunk = prefix.slice(from, to);
+        const { tree, stopped } = parseTime.spend(() =>
+          parseUntil(parser, chunk, undefined, parseTime.deadline()),
+        );
+        const end = from + Math.min(tree.length, stopped ?? Infinity);
+        if (end < to) covered = Math.min(covered, end);
+        const parts: (Block & { parser: Parser })[] = [];
+        for (const block of blocksOf(tree, chunk, fences)) {
+          if (!parsers.has(block.id)) {
+            parsers.set(block.id, await plainParser(block.id, comments).catch(() => undefined));
+          }
+          const blockParser = parsers.get(block.id);
+          const ranges = block.ranges.map((range) => ({
+            from: range.from + from,
+            to: range.to + from,
+          }));
+          if (blockParser !== undefined) parts.push({ id: block.id, ranges, parser: blockParser });
         }
-        const blockParser = parsers.get(block.id);
-        if (blockParser !== undefined) parts.push({ ...block, parser: blockParser });
+        /** Parses and adds the parts that start before `until`. */
+        let next = 0;
+        const partsBefore = (until: number) => {
+          while (next < parts.length && parts[next]!.ranges[0]!.from < until) {
+            const part = parts[next++]!;
+            const partFrom = part.ranges[0]!.from;
+            const partTo = part.ranges.at(-1)!.to;
+            if (partFrom >= covered) throw new Stop(covered);
+            const inner = parseUntil(part.parser, prefix, part.ranges, tokens.deadline);
+            // A part that the deadline cut ends the colors there.
+            const partEnd = Math.min(
+              inner.stopped ?? Infinity,
+              partFrom + inner.tree.length,
+              partTo,
+            );
+            if (partEnd < partTo) covered = Math.min(covered, partEnd);
+            // The quote marks between the lines of the part come after its
+            // tokens: a stop in the part leaves them out from the end of its
+            // first line on.
+            gap = part.ranges.length > 1 ? part.ranges[0]!.to : Infinity;
+            const before = commentsIn(taken(), tokens);
+            colors(inner.tree, partFrom, tokens, { inside: part.ranges }, before);
+            before(partEnd);
+            gap = Infinity;
+            if (partEnd < partTo) throw new Stop(partEnd);
+          }
+        };
+        tokens.deadline = colorTime.deadline();
+        colorTime.spend(() => {
+          // The Markdown tokens, but in the parts: there the code has its own.
+          const holes = parts.flatMap((part) => part.ranges);
+          colors(tree, from, tokens, { outside: holes }, partsBefore);
+          partsBefore(end);
+        });
+        if (end < to) throw new Stop(end);
       }
-      tokens.deadline = performance.now() + colorMs;
-      /** Parses and adds the parts that start before `until`. */
-      let next = 0;
-      const partsBefore = (until: number) => {
-        while (next < parts.length && parts[next]!.ranges[0]!.from < until) {
-          const part = parts[next++]!;
-          const from = part.ranges[0]!.from;
-          const to = part.ranges.at(-1)!.to;
-          if (from >= covered) throw new Stop(covered);
-          const inner = parseUntil(part.parser, prefix, part.ranges, tokens.deadline);
-          // A part that the deadline cut ends the colors there.
-          const end = Math.min(inner.stopped ?? Infinity, from + inner.tree.length, to);
-          if (end < to) covered = Math.min(covered, end);
-          // The quote marks between the lines of the part come after its
-          // tokens: a stop in the part leaves them out from the end of its
-          // first line on.
-          gap = part.ranges.length > 1 ? part.ranges[0]!.to : Infinity;
-          const before = commentsIn(taken(), tokens);
-          colors(inner.tree, from, tokens, { inside: part.ranges }, before);
-          before(end);
-          gap = Infinity;
-          if (end < to) throw new Stop(end);
-        }
-      };
-      // The Markdown tokens, but in the parts: there the code has its own.
-      colors(tree, 0, tokens, { outside: parts.flatMap((part) => part.ranges) }, partsBefore);
-      partsBefore(covered);
     }
   } catch (error) {
     if (!(error instanceof Stop)) return undefined;

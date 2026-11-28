@@ -196,8 +196,9 @@ function envCommand(words: string[]): string | undefined {
   while (queue.length > 0) {
     const word = queue.shift()!;
     if (word.startsWith("-") && !word.startsWith("--")) {
-      const split = /^-[^uCPa]*?S(.+)$/.exec(word);
-      if (split !== null) queue.unshift(...splitWords(split[1]!));
+      const split = /^-[^uCPa]*?S(.*)$/.exec(word);
+      // `-S` takes the rest of its word, or else the next word, and splits it.
+      if (split !== null) queue.unshift(...splitWords(split[1] || (queue.shift() ?? "")));
       else if (takesNext(word)) queue.shift();
     } else if (word.startsWith("--split-string=")) {
       queue.unshift(...splitWords(word.slice("--split-string=".length)));
