@@ -129,15 +129,15 @@ const FENCES: Record<string, LanguageId> = {
   typescript: "typescript",
 };
 
-/** The short options of env that take an argument: `-u NAME`, `-C DIR`
- *  and `-P PATH`. */
-const ENV_ARGUMENT = new Set(["u", "C", "P"]);
+/** The short options of env that take an argument: `-u NAME`, `-C DIR`,
+ *  `-P PATH` and `-a ARGV0`. */
+const ENV_ARGUMENT = new Set(["u", "C", "P", "a"]);
 
 /** True when an option word of env takes the next word as its argument:
  *  `--unset`, `--chdir`, or a group whose first option with an argument is
  *  its last letter (`-iu NAME`; in `-uCC` the argument is `CC`). */
 function takesNext(word: string): boolean {
-  if (word === "--unset" || word === "--chdir") return true;
+  if (word === "--unset" || word === "--chdir" || word === "--argv0") return true;
   if (word.startsWith("--")) return false;
   for (let index = 1; index < word.length; index++) {
     if (ENV_ARGUMENT.has(word[index]!)) return index === word.length - 1;
@@ -196,7 +196,7 @@ function envCommand(words: string[]): string | undefined {
   while (queue.length > 0) {
     const word = queue.shift()!;
     if (word.startsWith("-") && !word.startsWith("--")) {
-      const split = /^-[^uCP]*?S(.+)$/.exec(word);
+      const split = /^-[^uCPa]*?S(.+)$/.exec(word);
       if (split !== null) queue.unshift(...splitWords(split[1]!));
       else if (takesNext(word)) queue.shift();
     } else if (word.startsWith("--split-string=")) {
@@ -210,6 +210,24 @@ function envCommand(words: string[]): string | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * The arguments that env gets from the rest of a `#!` line. Linux gives
+ * all of the rest as one argument: env reads `-S` (also after other
+ * options in its group, `-iS`) or `--split-string=` at its start, and
+ * splits the string after it. With no such option, the words at spaces,
+ * as other systems give them.
+ */
+function envArguments(rest: string): string[] {
+  const text = rest.trimStart();
+  const short = /^-([^\s\-uCPa]*)S/.exec(text);
+  if (short !== null) {
+    const group = short[1] === "" ? [] : [`-${short[1]}`];
+    return [...group, ...splitWords(text.slice(short[0].length))];
+  }
+  if (text.startsWith("--split-string=")) return splitWords(text.slice("--split-string=".length));
+  return text.split(/[ \t]+/).filter((word) => word !== "");
 }
 
 /** The value of an own key of `table`, never of a key of Object. */
@@ -234,11 +252,13 @@ export function languageOf(name: string, text: string): LanguageId | undefined {
   }
   const shebang = /^#![ \t]*([^\r\n]*)/.exec(text.slice(0, 256));
   if (shebang === null) return undefined;
-  const words = splitWords(shebang[1]!);
-  let command = words.shift();
+  const line = shebang[1]!;
+  let command = /^\S+/.exec(line)?.[0];
   // `#!/usr/bin/env python3` names the interpreter after env, also after
   // its options and variables: `#!/usr/bin/env -S deno run`.
-  if (command?.slice(command.lastIndexOf("/") + 1) === "env") command = envCommand(words);
+  if (command?.slice(command.lastIndexOf("/") + 1) === "env") {
+    command = envCommand(envArguments(line.slice(command.length)));
+  }
   if (command === undefined) return undefined;
   return own(INTERPRETERS, command.slice(command.lastIndexOf("/") + 1));
 }

@@ -13,7 +13,8 @@ import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { fenceLanguage } from "./languages";
 import type { LanguageId } from "./languages";
 import { JsoncParser } from "./jsonc";
-import { markdownMode } from "./markdown-mode";
+import { paragraphBrackets, PARAGRAPH_BRACKETS } from "./markdown-mode";
+import type { MarkdownMode } from "./markdown-mode";
 import { loadMarkdown, loadParser } from "./parsers";
 import type { PlainLanguage } from "./parsers";
 import { SYNTAX_TOKENS, syntaxPrefix } from "./syntax";
@@ -116,9 +117,15 @@ function parseUntil(
   let tree = parse.advance();
   let stopped: number | undefined;
   while (tree === null) {
-    if (stopped === undefined && performance.now() > deadline) {
-      stopped = Math.max(progress(parse), ranges?.[0]?.from ?? 0);
-      parse.stopAt(stopped);
+    if (performance.now() > deadline) {
+      // A nested parse can start after the stop, at a lower position (a
+      // script that the stop is after): the stop moves back to it. A stop
+      // can only move back.
+      const at = Math.max(progress(parse), ranges?.[0]?.from ?? 0);
+      if (stopped === undefined || at < stopped) {
+        stopped = at;
+        parse.stopAt(at);
+      }
     }
     tree = parse.advance();
   }
@@ -242,6 +249,29 @@ function blocksOf(tree: Tree, text: string): Block[] {
 }
 
 /**
+ * The Markdown parser for a text: with `minimal`, none of the inline
+ * syntax; else none of the links when a paragraph has more than
+ * `PARAGRAPH_BRACKETS` brackets, which a first parse with no inline syntax
+ * finds in half of `ms`. When that parse runs out of time, the text gets no
+ * links.
+ */
+export async function markdownMode(
+  text: string,
+  minimal: boolean,
+  ms = SYNTAX_MS,
+): Promise<MarkdownMode> {
+  if (minimal) return "minimal";
+  const probe = parseUntil(
+    await loadMarkdown("minimal"),
+    text,
+    undefined,
+    performance.now() + ms / 2,
+  );
+  if (probe.stopped !== undefined) return "noLinks";
+  return paragraphBrackets(probe.tree, text) > PARAGRAPH_BRACKETS ? "noLinks" : "full";
+}
+
+/**
  * The tokens of `text`. Undefined when the parser cannot load or the parse
  * fails, for example when a deep nesting overflows the stack: then the text
  * shows plain.
@@ -268,7 +298,7 @@ export async function syntaxTokens(
   try {
     parser =
       language === "markdown"
-        ? await loadMarkdown(markdownMode(prefix, limits.minimal === true))
+        ? await loadMarkdown(await markdownMode(prefix, limits.minimal === true, ms))
         : await plainParser(language, comments);
   } catch {
     return undefined;

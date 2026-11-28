@@ -51,7 +51,17 @@ describe("languageOf", () => {
     ).toBe("python");
     expect(languageOf("bin/tool", '#!/usr/bin/env -S "A=x\\_y" node\n')).toBe("javascript");
     expect(languageOf("bin/tool", "#!/usr/bin/env --split-string=python3 -I\n")).toBe("python");
-    expect(languageOf("bin/tool", '#!/usr/bin/env --split-string "python3 -I"\n')).toBe("python");
+    expect(languageOf("bin/tool", "#!/usr/bin/env -S --split-string 'python3 -I'\n")).toBe(
+      "python",
+    );
+    // A quoted path with a space, attached to -S, splits one time.
+    expect(languageOf("bin/tool", '#!/usr/bin/env -S"/opt/My App/python3" -I\n')).toBe("python");
+    expect(languageOf("bin/tool", '#!/usr/bin/env --split-string="/opt/My App/node"\n')).toBe(
+      "javascript",
+    );
+    // -a names argv[0]: the command is the word after its argument.
+    expect(languageOf("bin/tool", "#!/usr/bin/env -S -a node python3\n")).toBe("python");
+    expect(languageOf("bin/tool", "#!/usr/bin/env -S --argv0 node python3\n")).toBe("python");
     expect(languageOf("bin/tool", "#!/usr/bin/env -S python3\\c -I\n")).toBe("python");
     expect(languageOf("bin/tool", "#!/usr/bin/env -iSnode\n")).toBe("javascript");
     // In `-uS` the argument of -u is "S".

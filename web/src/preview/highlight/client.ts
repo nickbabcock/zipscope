@@ -9,7 +9,7 @@ import type { HighlightWorkerApi, SyntaxTokens } from "./syntax";
  *  worker stops and the text shows plain. The worker stops a parse on its
  *  own before (`SYNTAX_MS`), with the colors that it has: this is for a
  *  parse that does not end. */
-export const SYNTAX_WAIT_MS = 6000;
+export const SYNTAX_WAIT_MS = 7000;
 
 export interface HighlighterDeps {
   /** Starts a worker. The tests give a fake one. */

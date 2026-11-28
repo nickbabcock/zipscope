@@ -2,8 +2,8 @@ import { describe, expect, test } from "vitest";
 import type { LanguageId } from "./languages";
 import { SYNTAX_CLASSES, syntaxPrefix } from "./syntax";
 import { commentSpans } from "./jsonc";
-import { paragraphBrackets, PARAGRAPH_BRACKETS } from "./markdown-mode";
-import { syntaxTokens } from "./tokens";
+import { PARAGRAPH_BRACKETS } from "./markdown-mode";
+import { markdownMode, syntaxTokens } from "./tokens";
 
 /** The tokens of a text, as "text:class" with no "zs-". */
 async function spans(text: string, language: LanguageId, limits = {}): Promise<string[]> {
@@ -431,6 +431,17 @@ describe("order in quotes", () => {
     ]);
   });
 
+  test("a nested parse that starts after the stop is stopped too", async () => {
+    // The outer parse can read past a long script before the deadline: the
+    // stop is then after the script, and its parse would run to its end.
+    const html = `<script>f(${"a,".repeat(570_000)}0); const tail = 999;</script>\n${"<p>x</p>\n".repeat(20_000)}`;
+    const result = await syntaxTokens(html, "html", { ms: 5, chars: html.length });
+    const tail = html.indexOf("999");
+    for (let at = 0; at < result!.tokens.length; at += 3) {
+      expect(result!.tokens[at]!).not.toBe(tail);
+    }
+  });
+
   test("a stop in the outer HTML parse keeps the colors before it", async () => {
     // While the outer grammar of a mixed parse runs, its position says 0.
     // 2 MiB of HTML takes far more than 5 ms to parse, so the deadline is
@@ -451,7 +462,7 @@ describe("Markdown links", () => {
   test("a paragraph with many brackets gets no links, so its parse is not slow", async () => {
     // One paragraph of 60 000 links: minutes with the links of Markdown.
     const text = `# Links\n${"[x](https://x.y)\n".repeat(60_000)}`;
-    expect(paragraphBrackets(text)).toBe(60_000);
+    expect(await markdownMode(text, false)).toBe("noLinks");
     const result = await syntaxTokens(text, "markdown");
     expect(result!.covered).toBe(text.length);
     const tokens = await spans(text, "markdown");
@@ -459,15 +470,31 @@ describe("Markdown links", () => {
     expect(tokens).not.toContain("https://x.y:string");
   });
 
-  test("links in list items and short paragraphs keep their colors", async () => {
+  test("the paragraphs are those of the parser", async () => {
+    const many = PARAGRAPH_BRACKETS + 10;
+    // Each list item is a paragraph.
+    expect(await markdownMode("- [x](https://x.y)\n".repeat(many), false)).toBe("full");
+    // Lines of `|` with no delimiter row, or of `#` with no space, are one
+    // paragraph; so are the lines after a fence that the end of a quote
+    // closed.
+    expect(await markdownMode("| [a]\n".repeat(many), false)).toBe("noLinks");
+    expect(await markdownMode("##invalid [a]\n".repeat(many), false)).toBe("noLinks");
+    expect(await markdownMode(`> \`\`\`\n> code\n\n${"[a]\n".repeat(many)}`, false)).toBe(
+      "noLinks",
+    );
+    // A `]` counts too: each one looks back over the paragraph.
+    expect(await markdownMode("`x` ]\n".repeat(many), false)).toBe("noLinks");
+    // The brackets of code do not count: fenced, in a list item, in a
+    // longer fence, or in a tilde fence with a longer fence line in it.
+    const sample = "[".repeat(1005);
+    expect(await markdownMode(`\`\`\`json\n${sample}\n\`\`\`\n`, false)).toBe("full");
+    expect(await markdownMode(`- \`\`\`json\n  ${sample}\n  \`\`\`\n`, false)).toBe("full");
+    expect(await markdownMode(`~~~\n~~~~sample\n${sample}\n~~~\n`, false)).toBe("full");
+    expect(await markdownMode("a", true)).toBe("minimal");
+  });
+
+  test("links in list items keep their colors", async () => {
     const list = "- [x](https://x.y)\n".repeat(PARAGRAPH_BRACKETS + 10);
-    expect(paragraphBrackets(list)).toBe(1);
-    expect(paragraphBrackets("> [a] [b]\n> [c]\n\n[d]")).toBe(3);
-    // Lines of `|` with no delimiter row are one paragraph.
-    expect(paragraphBrackets("| [a]\n".repeat(2000))).toBe(2000);
-    // The brackets of fenced code do not count, also in a longer fence.
-    expect(paragraphBrackets(`[x](y)\n\n\`\`\`json\n${"[".repeat(1005)}\n\`\`\`\n`)).toBe(1);
-    expect(paragraphBrackets("````\n```\n[[[\n````\n[a]")).toBe(1);
     const tokens = await spans(list, "markdown");
     expect(tokens.filter((token) => token === "https://x.y:string")).toHaveLength(
       PARAGRAPH_BRACKETS + 10,
