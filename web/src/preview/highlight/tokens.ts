@@ -74,7 +74,13 @@ async function parserOf(language: LanguageId, text: string, comments: number[]):
   return loadMarkdown(code, html ? await load("html") : undefined);
 }
 
-/** Thrown to stop `highlightTree` at the token limit. */
+/** How long the parse, and then the colors, of a text can take in the
+ *  worker, each. The text after the point that they reached shows plain.
+ *  Some texts take time in n * n: the colors of a code block in a Markdown
+ *  quote revisit its tree for each of its lines. */
+export const SYNTAX_MS = 2000;
+
+/** Thrown to stop `highlightTree` at the token limit or the deadline. */
 const FULL = Symbol("full");
 
 /**
@@ -85,7 +91,7 @@ const FULL = Symbol("full");
 export async function syntaxTokens(
   text: string,
   language: LanguageId,
-  limits: { chars?: number; tokens?: number } = {},
+  limits: { chars?: number; tokens?: number; ms?: number } = {},
 ): Promise<SyntaxTokens | undefined> {
   const prefix = syntaxPrefix(text, limits.chars);
   const most = limits.tokens ?? SYNTAX_TOKENS;
@@ -97,11 +103,16 @@ export async function syntaxTokens(
   } catch {
     return undefined;
   }
+  // The parse and then the colors have this much time each. The time
+  // starts when the parsers have loaded.
+  const ms = limits.ms ?? SYNTAX_MS;
+  let deadline = performance.now() + ms;
   let out = new Uint32Array(3 * 1024);
   let count = 0;
   let covered = prefix.length;
   const push = (from: number, to: number, id: number) => {
-    if (count === most) {
+    // The first 256 tokens always come: the time is checked after each 256.
+    if (count === most || (count > 0 && (count & 255) === 0 && performance.now() > deadline)) {
       covered = from;
       throw FULL;
     }
@@ -123,7 +134,15 @@ export async function syntaxTokens(
     }
   };
   try {
-    const tree = parser.parse(prefix);
+    // The parse stops at the deadline: the text after it shows plain.
+    const parse = parser.startParse(prefix);
+    let tree = parse.advance();
+    while (tree === null) {
+      if (parse.stoppedAt === null && performance.now() > deadline) parse.stopAt(parse.parsedPos);
+      tree = parse.advance();
+    }
+    covered = Math.min(covered, tree.length);
+    deadline = performance.now() + ms;
     // The code blocks of Markdown parse in any order.
     const pairs = Array.from({ length: comments.length / 2 }, (_, index) => [
       comments[2 * index]!,
@@ -139,7 +158,7 @@ export async function syntaxTokens(
       // at the end, wins.
       push(from, to, Number(classes.slice(classes.lastIndexOf(" ") + 1)));
     });
-    commentsBefore(Infinity);
+    commentsBefore(covered);
   } catch (error) {
     if (error !== FULL) return undefined;
   }

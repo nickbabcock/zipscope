@@ -146,12 +146,19 @@ function takesNext(word: string): boolean {
 }
 
 /** The command of the words after env: the first word that is not an
- *  option, an argument of an option or a variable (`NAME=value`). */
+ *  option, an argument of an option or a variable (`NAME=value`). `-S`
+ *  splits its string into words, also when the string is in the same word
+ *  (`-Spython3`), and a word can be in quotes. */
 function envCommand(words: string[]): string | undefined {
-  for (let index = 0; index < words.length; index++) {
-    const word = words[index]!;
-    if (word.startsWith("-")) {
-      if (takesNext(word)) index++;
+  const queue = [...words];
+  while (queue.length > 0) {
+    const word = queue.shift()!.replace(/^(["'])(.*)\1$/, "$2");
+    if (word.startsWith("-") && !word.startsWith("--")) {
+      const split = /^-[^uCP]*?S(.+)$/.exec(word);
+      if (split !== null) queue.unshift(split[1]!);
+      else if (takesNext(word)) queue.shift();
+    } else if (word.startsWith("--")) {
+      if (takesNext(word)) queue.shift();
     } else if (!word.includes("=")) {
       return word;
     }

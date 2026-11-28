@@ -11,8 +11,9 @@ import type { LanguageId } from "./languages";
  *  tree with n ranges take time in n * n: 10 000 lines take 1.7 s. */
 export const CODE_RANGES = 1000;
 
-/** A code parser that gives an empty tree to a code block of more than
- *  `CODE_RANGES` ranges, which then shows plain. */
+/** A parser of code (or of the HTML) of Markdown that gives an empty
+ *  tree to a part of more than `CODE_RANGES` ranges, which then shows
+ *  plain. */
 class Bounded extends Parser {
   constructor(private readonly inner: Parser) {
     super();
@@ -46,7 +47,7 @@ export function markdownParser(code: ReadonlyMap<LanguageId, Parser>, html?: Par
         const id = fenceLanguage(info);
         return (id === undefined ? undefined : bounded.get(id)) ?? null;
       },
-      htmlParser: html,
+      htmlParser: html === undefined ? undefined : new Bounded(html),
     }),
   ]);
 }

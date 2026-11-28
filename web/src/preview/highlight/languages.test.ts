@@ -40,6 +40,11 @@ describe("languageOf", () => {
     expect(languageOf("bin/tool", "#!/usr/bin/env -S -u PYTHONPATH python3\n")).toBe("python");
     expect(languageOf("bin/tool", "#!/usr/bin/env -iu HOME -C /tmp node\n")).toBe("javascript");
     expect(languageOf("bin/tool", "#!/usr/bin/env -S -uCC python3\n")).toBe("python");
+    expect(languageOf("bin/tool", '#!/usr/bin/env -S "python3" -I\n')).toBe("python");
+    expect(languageOf("bin/tool", "#!/usr/bin/env -Spython3 -I\n")).toBe("python");
+    expect(languageOf("bin/tool", "#!/usr/bin/env -iSnode\n")).toBe("javascript");
+    // In `-uS` the argument of -u is "S".
+    expect(languageOf("bin/tool", "#!/usr/bin/env -uS node\n")).toBe("javascript");
     expect(languageOf("bin/tool", "#!/usr/bin/env --unset=HOME --chdir /tmp node\n")).toBe(
       "javascript",
     );

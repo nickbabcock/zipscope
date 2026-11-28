@@ -298,6 +298,38 @@ describe("many comments", () => {
   );
 });
 
+describe("time", () => {
+  test("a parse stops at the deadline with the colors that it has", async () => {
+    const text = `[${"1, ".repeat(300_000)}0]`;
+    const result = await syntaxTokens(text, "json", { ms: 0 });
+    expect(result).toBeDefined();
+    expect(result!.covered).toBeLessThan(text.length);
+    for (let at = 0; at < result!.tokens.length; at += 3) {
+      expect(result!.tokens[at + 1]!).toBeLessThanOrEqual(result!.covered);
+    }
+  });
+
+  test("a parse that stops at once keeps the colors of the text before the stop", async () => {
+    // A dense code block in a quote: its colors take time in n * n (about
+    // 8 s with no limit, on a fast machine).
+    const line = `> ${"0, ".repeat(380)}// c\n`;
+    const text = `# Title\n\n> \`\`\`jsonc\n> [\n${line.repeat(990)}> 0]\n> \`\`\`\n`;
+    const result = await syntaxTokens(text, "markdown", { ms: 0 });
+    expect(result).toBeDefined();
+    expect(result!.covered).toBeLessThan(text.length);
+    // The heading: its mark and its text.
+    expect(Array.from(result!.tokens.slice(0, 6))).toEqual([0, 1, 5, 1, 7, 1]);
+  });
+
+  test("quoted HTML of more lines than CODE_RANGES shows plain", async () => {
+    const text = `> <div>\n${"> <span>x</span>\n".repeat(25_000)}> </div>\n`;
+    const tokens = await spans(text, "markdown");
+    // The HTML got the empty tree of the limit.
+    expect(tokens).not.toContain("span:name");
+    expect(tokens.filter((token) => token === ">:meta").length).toBeGreaterThan(25_000);
+  });
+});
+
 describe("hostile text", () => {
   const KiB = 1024;
   // Each must end with tokens or with undefined, never throw, and stay
