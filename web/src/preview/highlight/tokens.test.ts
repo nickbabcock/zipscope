@@ -451,6 +451,17 @@ describe("order in quotes", () => {
     expect(Array.from(result!.tokens.slice(0, 9))).toEqual([0, 5, 5, 6, 10, 1, 11, 13, 3]);
   });
 
+  test("a stop in the HTML of PHP after its outer parse keeps the colors of the PHP", async () => {
+    // The outer parse of PHP ends between two checks of the time: then
+    // its nested HTML parse says where the parse is, or its start.
+    const text = `<?php echo 42; ?>\n${'<tr><td class="x">y</td></tr>\n'.repeat(8000)}`;
+    await syntaxTokens(text, "php");
+    for (let run = 0; run < 3; run++) {
+      const result = await syntaxTokens(text, "php", { ms: 100 });
+      expect(Array.from(result!.tokens.slice(0, 9))).toEqual([0, 5, 5, 6, 10, 1, 11, 13, 3]);
+    }
+  });
+
   test("many scripts in one HTML text end with their colors, also after a stop", async () => {
     const text = `<h1>Title</h1>\n${"<script>0</script>\n".repeat(105_000)}`;
     const result = await syntaxTokens(text, "html", { chars: text.length });
@@ -543,6 +554,31 @@ describe("Markdown chunks", () => {
     for (const [from] of markdownChunks(emoji)) expect(from % 2).toBe(0);
   });
 
+  test("a chunk ends as the parser has the blocks", () => {
+    const pad = (count: number) => `${"word ".repeat(count)}\n\n`;
+    // A line feed with a carriage return: the fence closes.
+    const crlf = `\`\`\`\r\nx\r\n\`\`\`\r\n\r\n${pad(2000)}${pad(2000)}`;
+    expect(markdownChunks(crlf).length).toBeGreaterThan(1);
+    // A quote mark in fenced code out of a quote is code.
+    const quoted = `~~~py\n"""\n> ~~~\n\n${pad(1000)}# not a heading\n"""\n~~~\n`;
+    expect(markdownChunks(quoted)).toEqual([[0, quoted.length]]);
+    // A line of no-break spaces is not blank.
+    const nbsp = `${pad(900)}\`a\n\u00a0\nb\`\n`;
+    expect(markdownChunks(nbsp).map(([from]) => from)).not.toContain(nbsp.indexOf("b`"));
+    // CDATA goes on over blank lines.
+    const cdata = `<![CDATA[\n${pad(1000)}# not a heading\n]]>\n`;
+    expect(markdownChunks(cdata)).toEqual([[0, cdata.length]]);
+  });
+
+  test("code that a chunk would cut keeps its colors", async () => {
+    // A fence in a nested list item, with an indent of 4.
+    const nested = `- a\n  - b\n\n    \`\`\`js\n${"    let x = 1;\n".repeat(1500)}    const tail = 42;\n    \`\`\`\n`;
+    expect(await spans(nested, "markdown", { ms: 60_000 })).toContain("const:keyword");
+    // A script on one line, longer than a chunk.
+    const script = `<script>${"let x = 1; ".repeat(1600)}const tail = 42;</script>\n`;
+    expect(await spans(script, "markdown", { ms: 60_000 })).toContain("const:keyword");
+  });
+
   // Each of these takes time in n * n in one block: with chunks, the whole
   // text gets its colors.
   const heavy: [string, string][] = [
@@ -553,6 +589,10 @@ describe("Markdown chunks", () => {
     ["a table cell of brackets", `| a |\n| - |\n| ${"[a] ".repeat(60_000)}|\n`],
     ["a heading of brackets", `# ${"[a] ".repeat(60_000)}\n`],
     ["closing brackets after code", "`x` ]\n".repeat(60_000)],
+    [
+      "a title after a fence with CRLF",
+      `\`\`\`\r\nx\r\n\`\`\`\r\n\r\n[ref]: /dest "open\n${"line\n".repeat(60_000)}`,
+    ],
   ];
   for (const [label, body] of heavy) {
     test(`${label} gets its colors, all of the text`, async () => {

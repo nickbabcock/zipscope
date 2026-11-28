@@ -93,17 +93,39 @@ class TokenList {
  *  mixed parse walks its nested parses. */
 const CHECK_MS = 20;
 
+/** The fields of a mixed parse of @lezer/common 1.5.7 that `progress`
+ *  reads: the parse of its outer grammar while it runs, then its nested
+ *  parses, of which the first `innerDone` have ended. */
+type MixedParse = {
+  baseParse?: PartialParse | null;
+  inner?: readonly { from: number; parse: PartialParse }[];
+  innerDone?: number;
+};
+
 /**
  * Where a parse is, past `start`, or undefined when it does not say. A
  * mixed parse (HTML with its scripts) says 0 while the parse of its outer
- * grammar runs, in @lezer/common 1.5.7: then that parse says. A mixed
- * parse in a mixed parse (the HTML of PHP) says 0 with no outer parse to
- * ask.
+ * grammar runs: then that parse says. After it, the mixed parse is at its
+ * first nested parse that runs, which can be a mixed parse too (the HTML
+ * of PHP): a nested parse that does not say is at its start.
  */
 function progress(parse: PartialParse, start: number): number | undefined {
-  if (parse.parsedPos > start) return parse.parsedPos;
-  const base = (parse as { baseParse?: PartialParse | null }).baseParse;
-  return base && base.parsedPos > start ? base.parsedPos : undefined;
+  const mixed = parse as MixedParse;
+  if (mixed.baseParse)
+    return mixed.baseParse.parsedPos > start ? mixed.baseParse.parsedPos : undefined;
+  if (
+    mixed.inner !== undefined &&
+    mixed.innerDone !== undefined &&
+    mixed.innerDone < mixed.inner.length
+  ) {
+    let at = Infinity;
+    for (let index = mixed.innerDone; index < mixed.inner.length; index++) {
+      const inner = mixed.inner[index]!;
+      at = Math.min(at, progress(inner.parse, inner.from) ?? inner.from);
+    }
+    return at > start ? at : undefined;
+  }
+  return parse.parsedPos > start ? parse.parsedPos : undefined;
 }
 
 /**
