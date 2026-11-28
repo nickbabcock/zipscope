@@ -51,8 +51,8 @@ export function commentSpans(text: string): number[] {
  *  line ends, so the offsets and the lines stay. */
 class MaskedInput implements Input {
   readonly lineChunks = false;
-  /** A window of masked text, for `chunk`: the parse asks for a chunk at
-   *  the start of each range, and a range can be one short line. */
+  /** A window of masked text, for `chunk`: the parse asks for many
+   *  chunks, and the masked text from each to the end would be n * n. */
   private window = "";
   private windowFrom = -1;
 
@@ -95,41 +95,11 @@ class MaskedInput implements Input {
 }
 
 /**
- * The comments of the JSON in `ranges` of `text` (all of it by default), as
- * start and end pairs of the text, and the text for the JSON parser: with
- * spaces in their place. The JSON parser has no comments: it would read a
- * commented key as a key.
+ * The comments of a JSON text, as start and end pairs, and the text for the
+ * JSON parser: with spaces in their place. The JSON parser has no comments:
+ * it would read a commented key as a key.
  */
-export function maskComments(
-  text: string,
-  ranges: readonly { from: number; to: number }[] = [{ from: 0, to: text.length }],
-): { input: Input | string; spans: number[] } {
-  // The text of the ranges, one after the other, and where each starts.
-  const starts: number[] = [];
-  const size = (index: number) => ranges[index]!.to - ranges[index]!.from;
-  let joined = "";
-  for (const range of ranges) {
-    starts.push(joined.length);
-    joined += text.slice(range.from, range.to);
-  }
-  const spans: number[] = [];
-  const comments = commentSpans(joined);
-  // The comments and the ranges are in order: the first range that a
-  // comment can be in only moves forward.
-  let range = 0;
-  for (let index = 0; index < comments.length; index += 2) {
-    const commentFrom = comments[index]!;
-    const commentTo = comments[index + 1]!;
-    while (range < ranges.length && starts[range]! + size(range) <= commentFrom) range++;
-    // A comment can go over ranges (a block comment in a Markdown quote):
-    // each piece in a range is a span of the text.
-    for (let piece = range; piece < ranges.length && starts[piece]! < commentTo; piece++) {
-      const base = starts[piece]!;
-      const start = Math.max(commentFrom, base);
-      const end = Math.min(commentTo, base + size(piece));
-      if (start < end)
-        spans.push(ranges[piece]!.from + start - base, ranges[piece]!.from + end - base);
-    }
-  }
+export function maskComments(text: string): { input: Input | string; spans: number[] } {
+  const spans = commentSpans(text);
   return { input: spans.length === 0 ? text : new MaskedInput(text, spans), spans };
 }

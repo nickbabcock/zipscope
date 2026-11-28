@@ -92,8 +92,23 @@ function structureOf(tree: Tree, text: string, start: number) {
 type StructureParse = (from: number, to: number, long: boolean) => Tree;
 
 /**
+ * Where the text of the line at `at` starts after its quote marks, when no
+ * list item can hold it: at most 1 space before each mark and after the
+ * last (as the text of a list item is at least 2 columns in). Then the text
+ * starts with no space.
+ */
+function shallowText(text: string, at: number): number {
+  for (;;) {
+    if (text[at] === " ") at++;
+    if (text[at] !== ">") return at;
+    at++;
+    if (text[at] === " ") at++;
+  }
+}
+
+/**
  * The first line from `from` to `to`, out of `code`, that starts a table
- * at the first column: a line with a `|`, then a delimiter row. A table
+ * that no list item holds: a line with a `|`, then a delimiter row. A table
  * ends the list items before it, but the linear parse does not know tables
  * and reads one as more of them. `code` is in text order and does not
  * overlap, so the search is linear.
@@ -106,12 +121,13 @@ function tableStart(
 ): number | undefined {
   let span = 0;
   for (let at = from; at < to; at = nextLine(text, at)) {
-    if (!/[^ \t\r\n]/.test(text[at] ?? "")) continue;
+    const head = shallowText(text, at);
+    if (!/[^ \t\r\n]/.test(text[head] ?? "")) continue;
     while (span < code.length && code[span]![1] <= at) span++;
     if (span < code.length && code[span]![0] <= at) continue;
     const next = nextLine(text, at);
-    const row = text.slice(next, nextLine(text, next));
-    if (text.slice(at, next).includes("|") && row.includes("-") && /^[|: \t\r\n-]*$/.test(row)) {
+    const row = text.slice(shallowText(text, next), nextLine(text, next));
+    if (text.slice(head, next).includes("|") && row.includes("-") && /^[|: \t\r\n-]*$/.test(row)) {
       return at;
     }
   }

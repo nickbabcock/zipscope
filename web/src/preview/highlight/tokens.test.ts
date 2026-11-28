@@ -349,6 +349,16 @@ describe("time", () => {
     expect(Array.from(result!.tokens.slice(0, 6))).toEqual([0, 1, 5, 1, 3, 1]);
   });
 
+  test("a long code block in a quote or a list item gets its colors in time", async () => {
+    for (const text of [
+      `# Top\n\n> \`\`\`js\n${"> let x = 1;\n".repeat(40_000)}> \`\`\`\n\n# After\n`,
+      `- a\n\n  \`\`\`js\n${"  let x = 1;\n".repeat(40_000)}  \`\`\`\n\n# After\n`,
+    ]) {
+      const tokens = await spans(text, "markdown");
+      expect(tokens.at(-1)).toBe(" After:keyword");
+    }
+  });
+
   test("quoted HTML of 25 000 lines gets its colors", async () => {
     const text = `> <div>\n${"> <span>x</span>\n".repeat(25_000)}> </div>\n`;
     const tokens = await spans(text, "markdown", { ms: 60_000 });
@@ -650,6 +660,15 @@ describe("Markdown chunks", () => {
       `before a table after the list (${index})`,
       `- a\n  - b\n\n    \`\`\`js\n${body.replace(/^/gm, "    ")}    \`\`\`\n\n    \`\`\`js\n    ${tail}\n    \`\`\`\n\n    prose\n| a | b |\n| - | - |\n${"| 1 | 2 |\n".repeat(2000)}`,
     ]) as [string, string][]),
+    // Also in a quote, and with an indent that no item holds.
+    [
+      "before a table after a list in a quote",
+      `> - a\n>   - b\n>\n${fence(">     ")}>     \`\`\`\n>\n>     \`\`\`js\n>     ${tail}\n>     \`\`\`\n>\n>     prose\n> | a | b |\n> | - | - |\n${"> | 1 | 2 |\n".repeat(2000)}`,
+    ],
+    [
+      "before an indented table after the list",
+      `- a\n  - b\n\n${fence("    ")}    \`\`\`\n\n    \`\`\`js\n    ${tail}\n    \`\`\`\n\n    prose\n | a | b |\n | - | - |\n${" | 1 | 2 |\n".repeat(2000)}`,
+    ],
   ];
   for (const [label, text] of longCode) {
     test(`long code ${label} keeps its colors`, async () => {

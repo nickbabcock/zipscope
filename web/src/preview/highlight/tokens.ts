@@ -4,10 +4,12 @@
 // it too.
 //
 // Markdown parses alone, then each code block (and each part of HTML)
-// parses on its own ranges, and gets its colors on its own tree. A tree
-// mounted in the Markdown tree would do the same work, but the colors of a
-// mounted tree revisit it for each of its ranges (each line of a quote):
-// time in n * n in @lezer/highlight.
+// parses as the text of its ranges joined, and gets its colors on its own
+// tree. A tree mounted in the Markdown tree would do the same work, but the
+// colors of a mounted tree revisit it for each of its ranges (each line of
+// a quote): time in n * n in @lezer/highlight. A parse on the ranges reads
+// the same text, but @lezer/lr walks the ranges from the first at each
+// read of its input: time in n * n too.
 import type { Input, Parser, PartialParse, SyntaxNode, Tree } from "@lezer/common";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { fenceLanguage } from "./languages";
@@ -147,13 +149,11 @@ function progress(parse: PartialParse, start: number): number | undefined {
 function parseUntil(
   parser: Parser,
   input: Input | string,
-  ranges: readonly { from: number; to: number }[] | undefined,
   deadline: number,
 ): { tree: Tree; stopped: number | undefined } {
-  const start = ranges?.[0]?.from ?? 0;
-  const parse = parser.startParse(input, [], ranges);
+  const parse = parser.startParse(input);
   let stopped: number | undefined;
-  let furthest = start;
+  let furthest = 0;
   let check = 0;
   for (let steps = 0; ; steps++) {
     const tree = parse.advance();
@@ -162,7 +162,7 @@ function parseUntil(
     const now = performance.now();
     if (now < check) continue;
     check = now + CHECK_MS;
-    const at = progress(parse, start);
+    const at = progress(parse, 0);
     if (at !== undefined && stopped === undefined) furthest = Math.max(furthest, at);
     if (now <= deadline) continue;
     // A stop can only move back.
@@ -196,18 +196,57 @@ class Budget {
 
 type Span = { from: number; to: number };
 
+/** The text of `ranges` (sorted spans) of a text, joined, and the places
+ *  in the text of its spans. */
+class Joined {
+  readonly text: string;
+  /** Where each range ends in the joined text. */
+  private readonly ends: number[] = [];
+
+  constructor(
+    source: string,
+    private readonly ranges: readonly Span[],
+  ) {
+    let end = 0;
+    for (const range of ranges) this.ends.push((end += range.to - range.from));
+    this.text = ranges.map((range) => source.slice(range.from, range.to)).join("");
+  }
+
+  /** Calls `each` with the pieces of the text that `from` to `to` of the
+   *  joined text is in, in order. */
+  pieces(from: number, to: number, each: (from: number, to: number) => void): void {
+    const first = search(this.ends.length, (index) => this.ends[index]! > from);
+    for (let index = first; index < this.ranges.length; index++) {
+      const start = index === 0 ? 0 : this.ends[index - 1]!;
+      if (start >= to) break;
+      const base = this.ranges[index]!.from - start;
+      const end = Math.min(to, this.ends[index]!);
+      if (Math.max(from, start) < end) each(base + Math.max(from, start), base + end);
+    }
+  }
+
+  /** The place in the text of `at` of the joined text: at a joint, the end
+   *  of the range before it. */
+  place(at: number): number {
+    const index = Math.min(
+      search(this.ends.length, (each) => this.ends[each]! >= at),
+      this.ranges.length - 1,
+    );
+    return this.ranges[index]!.to - (this.ends[index]! - at);
+  }
+}
+
 /**
- * Adds the tokens of `tree` to `tokens`, in order: those in `inside`
- * (sorted spans), else those out of `outside` (sorted spans, none by
- * default). The positions of the tree start at `base`. `before` runs before
- * each token with its start, to add the tokens of other trees in their
- * place.
+ * Adds the tokens of `tree` to `tokens`, in order: in the text of `joined`,
+ * or else (at `base` in the text) those out of `outside` (sorted spans, none
+ * by default). `before` runs before each token with its start, to add the
+ * tokens of other trees in their place.
  */
 function colors(
   tree: Tree,
   base: number,
   tokens: TokenList,
-  clip: { inside?: readonly Span[]; outside?: readonly Span[] },
+  clip: { joined?: Joined; outside?: readonly Span[] },
   before: (from: number) => void,
 ): void {
   let at = 0;
@@ -215,26 +254,27 @@ function colors(
     // A token in a styled parent has the classes of both: the inner one,
     // at the end, wins. Each class is one digit.
     const id = classes.charCodeAt(classes.length - 1) - 48;
+    if (clip.joined !== undefined) {
+      let first = true;
+      clip.joined.pieces(start, end, (from, to) => {
+        if (first) before(from);
+        first = false;
+        tokens.push(from, to, id);
+      });
+      return;
+    }
     let from = start + base;
     const to = end + base;
     before(from);
-    if (clip.inside !== undefined) {
-      const spans = clip.inside;
-      while (at < spans.length && spans[at]!.to <= from) at++;
-      for (let span = at; span < spans.length && spans[span]!.from < to; span++) {
-        tokens.push(Math.max(from, spans[span]!.from), Math.min(to, spans[span]!.to), id);
-      }
-    } else {
-      const holes = clip.outside ?? [];
-      while (at < holes.length && holes[at]!.to <= from) at++;
-      for (let hole = at; hole < holes.length && holes[hole]!.from < to; hole++) {
-        tokens.push(from, Math.min(to, holes[hole]!.from), id);
-        // The tokens of the part come before the rest of this token.
-        before(holes[hole]!.to);
-        from = Math.max(from, holes[hole]!.to);
-      }
-      tokens.push(from, to, id);
+    const holes = clip.outside ?? [];
+    while (at < holes.length && holes[at]!.to <= from) at++;
+    for (let hole = at; hole < holes.length && holes[hole]!.from < to; hole++) {
+      tokens.push(from, Math.min(to, holes[hole]!.from), id);
+      // The tokens of the part come before the rest of this token.
+      before(holes[hole]!.to);
+      from = Math.max(from, holes[hole]!.to);
     }
+    tokens.push(from, to, id);
   });
 }
 
@@ -340,7 +380,7 @@ export async function syntaxTokens(
       const { input, spans } =
         language === "json" ? maskComments(prefix) : { input: prefix, spans: [] };
       const { tree, stopped } = parseTime.spend(() =>
-        parseUntil(parser, input, undefined, parseTime.deadline()),
+        parseUntil(parser, input, parseTime.deadline()),
       );
       covered = Math.min(covered, tree.length, stopped ?? Infinity);
       tokens.deadline = colorTime.deadline();
@@ -361,17 +401,12 @@ export async function syntaxTokens(
       const window = (from: number, to: number, long: boolean) =>
         parseTime.spend(
           () =>
-            parseUntil(
-              long ? outline : blocks,
-              prefix.slice(from, to),
-              undefined,
-              parseTime.deadline(),
-            ).tree,
+            parseUntil(long ? outline : blocks, prefix.slice(from, to), parseTime.deadline()).tree,
         );
       for (const [from, to] of markdownChunks(prefix, window)) {
         const chunk = prefix.slice(from, to);
         const { tree, stopped } = parseTime.spend(() =>
-          parseUntil(parser, chunk, undefined, parseTime.deadline()),
+          parseUntil(parser, chunk, parseTime.deadline()),
         );
         const end = from + Math.min(tree.length, stopped ?? Infinity);
         if (end < to) covered = Math.min(covered, end);
@@ -401,22 +436,27 @@ export async function syntaxTokens(
             const partFrom = part.ranges[0]!.from;
             const partTo = part.ranges.at(-1)!.to;
             if (partFrom >= covered) throw new Stop(covered);
-            const { input, spans } =
-              part.id === "json" ? maskComments(prefix, part.ranges) : { input: prefix, spans: [] };
-            const inner = parseUntil(part.parser, input, part.ranges, tokens.deadline);
+            const joined = new Joined(prefix, part.ranges);
+            const masked =
+              part.id === "json" ? maskComments(joined.text) : { input: joined.text, spans: [] };
+            const inner = parseUntil(part.parser, masked.input, tokens.deadline);
             // A part that the deadline cut ends the colors there.
-            const partEnd = Math.min(
-              inner.stopped ?? Infinity,
-              partFrom + inner.tree.length,
-              partTo,
+            const partEnd = joined.place(
+              Math.min(inner.stopped ?? Infinity, inner.tree.length, joined.text.length),
             );
+            const spans: number[] = [];
+            for (let index = 0; index < masked.spans.length; index += 2) {
+              joined.pieces(masked.spans[index]!, masked.spans[index + 1]!, (start, end) =>
+                spans.push(start, end),
+              );
+            }
             if (partEnd < partTo) covered = Math.min(covered, partEnd);
             // The quote marks between the lines of the part come after its
             // tokens: a stop in the part leaves them out from the end of its
             // first line on.
             gap = part.ranges.length > 1 ? part.ranges[0]!.to : Infinity;
             const before = commentsIn(spans, tokens);
-            colors(inner.tree, partFrom, tokens, { inside: part.ranges }, before);
+            colors(inner.tree, 0, tokens, { joined }, before);
             before(partEnd);
             gap = Infinity;
             if (partEnd < partTo) throw new Stop(partEnd);
