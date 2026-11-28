@@ -36,7 +36,7 @@
     "src/preview/highlight/jsonc.ts",
     "src/preview/highlight/languages.ts",
     "src/preview/highlight/markdown.ts",
-    "src/preview/highlight/markdown-mode.ts",
+    "src/preview/highlight/markdown-chunks.ts",
     "src/preview/highlight/parsers.ts",
     "src/preview/highlight/php.ts",
     "src/preview/highlight/syntax.ts",

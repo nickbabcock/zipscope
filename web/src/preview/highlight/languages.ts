@@ -129,21 +129,11 @@ const FENCES: Record<string, LanguageId> = {
   typescript: "typescript",
 };
 
-/** The short options of env that take an argument: `-u NAME`, `-C DIR`,
- *  `-P PATH` and `-a ARGV0`. */
-const ENV_ARGUMENT = new Set(["u", "C", "P", "a"]);
-
-/** True when an option word of env takes the next word as its argument:
- *  `--unset`, `--chdir`, or a group whose first option with an argument is
- *  its last letter (`-iu NAME`; in `-uCC` the argument is `CC`). */
-function takesNext(word: string): boolean {
-  if (word === "--unset" || word === "--chdir" || word === "--argv0") return true;
-  if (word.startsWith("--")) return false;
-  for (let index = 1; index < word.length; index++) {
-    if (ENV_ARGUMENT.has(word[index]!)) return index === word.length - 1;
-  }
-  return false;
-}
+/** The options of env that take an argument (`-u NAME`, `--chdir DIR`):
+ *  short and long. `-S` and `--split-string` take one too, and split it
+ *  into more arguments. */
+const ENV_SHORT = "uCPaS";
+const ENV_LONG = new Set(["--unset", "--chdir", "--argv0", "--split-string"]);
 
 /** The escapes of `env -S` that stand for one character. */
 const ESCAPES: Record<string, string> = { f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
@@ -187,48 +177,37 @@ function splitWords(line: string): string[] {
   return words;
 }
 
-/** The command of the words after env: the first word that is not an
- *  option, an argument of an option or a variable (`NAME=value`). `-S`
- *  splits its string into words, also when the string is in the same word
- *  (`-Spython3`), and so does `--split-string`. */
-function envCommand(words: string[]): string | undefined {
-  const queue = [...words];
+/**
+ * The command of the arguments of env, as env reads them: the first one
+ * that is not an option, the argument of an option, or a variable
+ * (`NAME=value`). A short option with an argument takes the rest of its
+ * group, else the next argument (`-uCC`, `-iu NAME`); a long one takes what
+ * follows its `=`, else the next argument.
+ */
+function envCommand(args: readonly string[]): string | undefined {
+  const queue = [...args];
+  /** Takes the argument of an option: `value`, or else the next one. An
+   *  option that splits puts the words of its argument in the queue. */
+  const take = (value: string | undefined, split: boolean) => {
+    const argument = value || queue.shift() || "";
+    if (split) queue.unshift(...splitWords(argument));
+  };
   while (queue.length > 0) {
     const word = queue.shift()!;
-    if (word.startsWith("-") && !word.startsWith("--")) {
-      const split = /^-[^uCPa]*?S(.*)$/.exec(word);
-      // `-S` takes the rest of its word, or else the next word, and splits it.
-      if (split !== null) queue.unshift(...splitWords(split[1] || (queue.shift() ?? "")));
-      else if (takesNext(word)) queue.shift();
-    } else if (word.startsWith("--split-string=")) {
-      queue.unshift(...splitWords(word.slice("--split-string=".length)));
-    } else if (word === "--split-string") {
-      queue.unshift(...splitWords(queue.shift() ?? ""));
-    } else if (word.startsWith("--")) {
-      if (takesNext(word)) queue.shift();
+    if (word.startsWith("--")) {
+      const equals = word.indexOf("=");
+      const name = equals === -1 ? word : word.slice(0, equals);
+      const value = equals === -1 ? undefined : word.slice(equals + 1);
+      if (ENV_LONG.has(name)) take(value, name === "--split-string");
+    } else if (word.startsWith("-") && word.length > 1) {
+      let at = 1;
+      while (at < word.length && !ENV_SHORT.includes(word[at]!)) at++;
+      if (at < word.length) take(word.slice(at + 1), word[at] === "S");
     } else if (!word.includes("=")) {
       return word;
     }
   }
   return undefined;
-}
-
-/**
- * The arguments that env gets from the rest of a `#!` line. Linux gives
- * all of the rest as one argument: env reads `-S` (also after other
- * options in its group, `-iS`) or `--split-string=` at its start, and
- * splits the string after it. With no such option, the words at spaces,
- * as other systems give them.
- */
-function envArguments(rest: string): string[] {
-  const text = rest.trimStart();
-  const short = /^-([^\s\-uCPa]*)S/.exec(text);
-  if (short !== null) {
-    const group = short[1] === "" ? [] : [`-${short[1]}`];
-    return [...group, ...splitWords(text.slice(short[0].length))];
-  }
-  if (text.startsWith("--split-string=")) return splitWords(text.slice("--split-string=".length));
-  return text.split(/[ \t]+/).filter((word) => word !== "");
 }
 
 /** The value of an own key of `table`, never of a key of Object. */
@@ -258,7 +237,10 @@ export function languageOf(name: string, text: string): LanguageId | undefined {
   // `#!/usr/bin/env python3` names the interpreter after env, also after
   // its options and variables: `#!/usr/bin/env -S deno run`.
   if (command?.slice(command.lastIndexOf("/") + 1) === "env") {
-    command = envCommand(envArguments(line.slice(command.length)));
+    // Linux gives env all of the rest of the line as one argument, which
+    // `-S` splits; other systems give it the words at spaces.
+    const rest = line.slice(command.length).trim();
+    command = envCommand([rest]) ?? envCommand(rest.split(/[ \t]+/));
   }
   if (command === undefined) return undefined;
   return own(INTERPRETERS, command.slice(command.lastIndexOf("/") + 1));

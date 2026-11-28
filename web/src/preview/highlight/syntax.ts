@@ -1,6 +1,7 @@
 // What the UI and the highlight worker share: the classes of the tokens,
-// the limits, and the cut of a text to the part that gets colors. This
-// file imports nothing, so the UI does not load a parser through it.
+// the limits, the cut of a text to the part that gets colors, and two small
+// helpers. This file imports only types, so the UI does not load a parser
+// through it.
 import type { LanguageId } from "./languages";
 
 /** The classes of the tokens, in the order of their ids. The preview
@@ -16,7 +17,7 @@ export const SYNTAX_CLASSES = [
 
 /** The most characters that get colors: the first ones. The first read of
  *  an entry (1 MiB) always fits. */
-export const SYNTAX_CHARS = 2 * 1024 * 1024;
+const SYNTAX_CHARS = 2 * 1024 * 1024;
 /** The most tokens of one text. */
 export const SYNTAX_TOKENS = 400_000;
 /** The tokens of a text. */
@@ -31,9 +32,7 @@ export interface SyntaxTokens {
 
 /** The API of the highlight worker. */
 export interface HighlightWorkerApi {
-  /** With `minimal`, Markdown parses with no inline syntax: a retry after
-   *  a parse that ran out of the time of the UI. */
-  tokens(text: string, language: LanguageId, minimal?: boolean): Promise<SyntaxTokens | undefined>;
+  tokens(text: string, language: LanguageId): Promise<SyntaxTokens | undefined>;
 }
 
 /**
@@ -42,7 +41,25 @@ export interface HighlightWorkerApi {
  * from a long line that had them. It never splits a surrogate pair.
  */
 export function syntaxPrefix(text: string, limit = SYNTAX_CHARS): string {
-  if (text.length <= limit) return text;
-  const code = text.charCodeAt(limit - 1);
-  return text.slice(0, code >= 0xd800 && code <= 0xdbff ? limit - 1 : limit);
+  return text.length <= limit ? text : text.slice(0, cutAt(text, limit));
+}
+
+/** The end of a cut of `text` at `at`, or before it when that would split
+ *  a surrogate pair. */
+export function cutAt(text: string, at: number): number {
+  const code = text.charCodeAt(at - 1);
+  return code >= 0xd800 && code <= 0xdbff ? at - 1 : at;
+}
+
+/** The first index in `0..count` for which `after` is true. `after` is
+ *  false and then true. */
+export function search(count: number, after: (index: number) => boolean): number {
+  let low = 0;
+  let high = count;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (after(middle)) high = middle;
+    else low = middle + 1;
+  }
+  return low;
 }

@@ -10,6 +10,7 @@ import type { Page } from "@playwright/test";
 import { lifecycle } from "../src/lifecycle/strings.ts";
 import { contentZip } from "./content-zip";
 import { openArchive, waitForOutcome } from "./listing";
+import { previewEntry } from "./preview-page";
 
 test.use({ serviceWorkers: "allow" });
 
@@ -281,13 +282,10 @@ test("offline, the highlight worker and the parsers come from the cache", async 
   expect((await waitForOutcome(page)).outcome).toBe("complete");
   const painted = (name: string) =>
     page.evaluate((highlight) => CSS.highlights.get(highlight)?.size ?? 0, name);
-  await page
-    .locator('#list-viewport [data-part="label"]', { hasText: "a.json" })
-    .first()
-    .dblclick();
+  await previewEntry(page, "a.json");
   await expect.poll(() => painted("zs-name")).toBe(1);
   // Markdown loads the Rust parser for its code block.
-  await page.locator('#list-viewport [data-part="label"]', { hasText: "b.md" }).first().dblclick();
+  await previewEntry(page, "b.md");
   await expect.poll(() => painted("zs-keyword")).toBe(2);
 });
 

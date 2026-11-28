@@ -7,10 +7,10 @@
 // ranges in the registry: 50 000 ranges give frames of 250 ms in Chromium.
 // A text with few tokens gets all its ranges at once. A larger text gets
 // only the ranges near the part that shows, and they follow the scroll.
-import { SYNTAX_CLASSES } from "./syntax";
+import { search, SYNTAX_CLASSES } from "./syntax";
 
 /** A text with at most this many tokens gets all its ranges at once. */
-export const PAINT_ALL = 10_000;
+const PAINT_ALL = 10_000;
 /** The most ranges of one paint. A token that spans lines has one range
  *  for each line. */
 export const PAINT_RANGES = 12_000;
@@ -26,6 +26,9 @@ export function canPaint(node: Node): boolean {
 
 type View = Window & typeof globalThis;
 
+/** The span of the characters between two offsets, in either order. */
+const spanOf = (a: number, b: number): [number, number] => [Math.min(a, b), Math.max(a, b)];
+
 /** The highlights of a window, one for each class. Each preview adds and
  *  removes only its own ranges. */
 function highlightsOf(view: View): Highlight[] {
@@ -37,19 +40,6 @@ function highlightsOf(view: View): Highlight[] {
     }
     return highlight;
   });
-}
-
-/** The first index in `0..count` for which `after` is true. `after` is
- *  false and then true. */
-function search(count: number, after: (index: number) => boolean): number {
-  let low = 0;
-  let high = count;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (after(middle)) high = middle;
-    else low = middle + 1;
-  }
-  return low;
 }
 
 /**
@@ -187,9 +177,7 @@ export function paint(root: Element, scroller: Element, tokens: Uint32Array): ()
     // starts after a gutter and goes past the right edge.
     const cut = box.left < portLeft - 1 || box.right > portLeft + scroller.clientWidth + 1;
     if (!cut || !(row > 0)) {
-      const first = at(left, top);
-      const last = at(right, bottom);
-      return [[Math.min(first, last), Math.max(first, last)]];
+      return [spanOf(at(left, top), at(right, bottom))];
     }
     const spans: [number, number][] = [];
     // Each row that shows, also in part: a point in its middle, or in the
@@ -198,9 +186,7 @@ export function paint(root: Element, scroller: Element, tokens: Uint32Array): ()
     const lastRow = Math.floor((bottom - box.top) / row);
     for (let index = firstRow; index <= lastRow; index++) {
       const y = Math.min(Math.max(box.top + (index + 0.5) * row, top), bottom);
-      const first = at(left, y);
-      const last = at(right, y);
-      spans.push([Math.min(first, last), Math.max(first, last)]);
+      spans.push(spanOf(at(left, y), at(right, y)));
     }
     return spans;
   };
@@ -224,6 +210,9 @@ export function paint(root: Element, scroller: Element, tokens: Uint32Array): ()
    * span, then the text after them and the text before them, with half of
    * the ranges that are left each.
    */
+  /** The count of ranges with half of those that are left. */
+  const halfLeft = () => painted.length + (PAINT_RANGES - painted.length) / 2;
+
   const paintAround = (spans: [number, number][]) => {
     clear();
     covered = [];
@@ -240,7 +229,7 @@ export function paint(root: Element, scroller: Element, tokens: Uint32Array): ()
       }
       if (spans.length > 1) {
         // The columns next to the ones that show, for a scroll to the side.
-        const most = painted.length + (PAINT_RANGES - painted.length) / 2;
+        const most = halfLeft();
         for (const [start, end] of spans) {
           const side = end - start;
           const after = add(end, Math.min(length, end + side), true, most);
@@ -251,7 +240,7 @@ export function paint(root: Element, scroller: Element, tokens: Uint32Array): ()
         }
       }
       const end = Math.min(length, last + 2 * margin);
-      const after = add(last, end, true, painted.length + (PAINT_RANGES - painted.length) / 2);
+      const after = add(last, end, true, halfLeft());
       cover(last, after);
       const start = Math.max(0, first - margin);
       const before = add(start, first, false, PAINT_RANGES);

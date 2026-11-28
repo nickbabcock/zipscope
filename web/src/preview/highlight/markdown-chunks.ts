@@ -1,4 +1,4 @@
-// The Markdown parsers, and the chunks that a Markdown text parses in.
+// The chunks that a Markdown text parses in.
 //
 // One step of the Markdown parse handles a whole block, and some blocks
 // take time in n * n in their size: the links of a paragraph with many
@@ -7,19 +7,16 @@
 // a step, so a text parses in chunks of at most `CHUNK_MOST`, and the time
 // limit is checked between them.
 //
-// The parser finds where a chunk ends. A parse of the structure only (no
-// inline syntax and no link references, which takes linear time) of a
-// window from the start of the chunk gives the blocks. A chunk ends at the
-// start of a block that the next chunk reads as the same: its line has only
-// quote marks and less than 4 columns of indent before it. Code and raw
-// HTML (whose parse is linear) are not cut: a window grows until it shows
-// their end. Other text longer than `CHUNK_MOST` is cut at a line, which can
-// change the colors there.
+// The parser finds where a chunk ends. A parse of a window from the start
+// of the chunk with no inline syntax (the `blocks` parser) gives the
+// blocks. A chunk ends at the start of a block that the next chunk reads as
+// the same: one at the top, or out of list items, whose line has only
+// quote marks, less than 4 columns of indent and a list mark before it.
+// Code and raw HTML (whose parse is linear) are not cut: a window grows
+// until it shows their end. Other text longer than `CHUNK_MOST` is cut at a
+// line, which can change the colors there.
 import type { SyntaxNode, Tree } from "@lezer/common";
-
-/** The Markdown parsers: all, or without any inline syntax (a retry, after
- *  a parse that ran out of the time of the UI), or the structure only. */
-export type MarkdownMode = "full" | "minimal" | "structure";
+import { cutAt } from "./syntax";
 
 /** The most characters of a chunk, but for code or raw HTML. */
 export const CHUNK_MOST = 16_384;
@@ -61,13 +58,6 @@ function nextLine(text: string, at: number): number {
   return feed === -1 ? text.length : feed + 1;
 }
 
-/** The end of a cut at `at`, or before it when that would split a
- *  surrogate pair. */
-function cutAt(text: string, at: number): number {
-  const code = text.charCodeAt(at - 1);
-  return code >= 0xd800 && code <= 0xdbff ? at - 1 : at;
-}
-
 /**
  * The places of a window (from `start`) where a chunk can start, in order,
  * and the code and raw HTML of the window. A chunk can start at the line of
@@ -85,19 +75,21 @@ function structureOf(tree: Tree, text: string, start: number) {
       const at = start + child.from;
       const line = lineStart(text, at);
       const place = node.name === "Document" || !inItem;
-      if (place && line > start && openPrefix(text.slice(line, at))) starts.push(line);
+      // The walk is in text order: a line with more blocks is one start.
+      const last = starts.at(-1) ?? start;
+      if (place && line > last && openPrefix(text.slice(line, at))) starts.push(line);
       if (LINEAR.has(child.name)) code.push(child);
       else if (CONTAINERS.has(child.name)) visit(child, inItem || child.name === "ListItem");
     }
   };
   visit(tree.topNode, false);
-  return { starts: [...new Set(starts)].sort((a, b) => a - b), code };
+  return { starts, code };
 }
 
 /** Parses the structure of a window of a text: `long` for a window that
  *  grows over long code, which is not bounded, so its parse must be linear
  *  (no link references and no tables). */
-export type StructureParse = (from: number, to: number, long: boolean) => Tree;
+type StructureParse = (from: number, to: number, long: boolean) => Tree;
 
 /** The first line from `from` to `to` that starts at the first column (no
  *  space), out of `code`: a block that ends any list item before it. */

@@ -26,58 +26,29 @@ const JAVASCRIPT_TYPES = new Set([
   "text/x-javascript",
 ]);
 
-/** The named character references of the ASCII signs, which a type can
- *  have. A letter or a digit has no name. */
+/** The named character references of the signs that a type of script
+ *  that this file knows can have, or that end or trim one: another sign
+ *  leaves a type that matches nothing, decoded or not. A letter or a digit
+ *  has no name. */
 const NAMED: Record<string, string> = {
   Tab: "\t",
   NewLine: "\n",
   excl: "!",
-  quot: '"',
-  QUOT: '"',
   num: "#",
   dollar: "$",
-  percnt: "%",
   amp: "&",
   AMP: "&",
-  apos: "'",
-  lpar: "(",
-  rpar: ")",
-  ast: "*",
-  midast: "*",
   plus: "+",
-  comma: ",",
   period: ".",
   sol: "/",
-  colon: ":",
   semi: ";",
-  lt: "<",
-  LT: "<",
-  equals: "=",
-  gt: ">",
-  GT: ">",
-  quest: "?",
-  commat: "@",
-  lsqb: "[",
-  lbrack: "[",
-  bsol: "\\",
-  rsqb: "]",
-  rbrack: "]",
   Hat: "^",
   lowbar: "_",
   UnderBar: "_",
-  grave: "`",
-  DiacriticalGrave: "`",
-  lcub: "{",
-  lbrace: "{",
-  verbar: "|",
-  vert: "|",
-  VerticalLine: "|",
-  rcub: "}",
-  rbrace: "}",
 };
 
-/** The names that decode without a semicolon, as in HTML. */
-const LEGACY = new Set(["amp", "AMP", "lt", "LT", "gt", "GT", "quot", "QUOT"]);
+/** The names of `NAMED` that decode without a semicolon, as in HTML. */
+const LEGACY = new Set(["amp", "AMP"]);
 
 /** Decodes the character references of an attribute value: the parser
  *  gives the value as it is in the source. */
@@ -102,7 +73,11 @@ function decode(value: string): string {
 function typeOf(attrs: Record<string, string>): string | undefined {
   for (const [name, value] of Object.entries(attrs)) {
     if (name.toLowerCase() === "type") {
-      return decode(value).split(";", 1)[0]!.trim().toLowerCase();
+      // HTML trims ASCII white space only.
+      return decode(value)
+        .split(";", 1)[0]!
+        .replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "")
+        .toLowerCase();
     }
   }
   return undefined;

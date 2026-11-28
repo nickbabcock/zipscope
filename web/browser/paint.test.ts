@@ -50,6 +50,13 @@ function painted(root: Element, name: string, starts: number[]): Set<number> {
   return out;
 }
 
+/** A literal token on each of the first `count` characters. */
+function charTokens(count: number): Uint32Array {
+  const tokens = new Uint32Array(3 * count);
+  for (let at = 0; at < count; at++) tokens.set([at, at + 1, 3], 3 * at);
+  return tokens;
+}
+
 const total = () =>
   [...CSS.highlights.values()].reduce((sum, highlight) => sum + highlight.size, 0);
 
@@ -89,12 +96,7 @@ test("a dense text gets colors on every line that shows, wherever it scrolls", a
   const ROWS = 4000;
   const texts = Array.from({ length: ROWS }, () => `${"x".repeat(WIDTH - 1)}\n`);
   const { root, scroller, starts } = lines(texts, "height: 800px; width: 400px", LINE_SMALL);
-  const tokens = new Uint32Array(ROWS * WIDTH * 3);
-  for (let at = 0; at < ROWS * WIDTH; at++) {
-    tokens[3 * at] = at;
-    tokens[3 * at + 1] = at + 1;
-    tokens[3 * at + 2] = 3;
-  }
+  const tokens = charTokens(ROWS * WIDTH);
   cleanup = paint(root, scroller, tokens);
   for (const top of [0, 12_000, 12_400, 31_200, 4000]) {
     scroller.scrollTop = top;
@@ -126,12 +128,7 @@ test("text wider than the scroller gets colors in the columns that show", async 
   root.textContent = `${"x".repeat(WIDTH - 1)}\n`.repeat(ROWS);
   scroller.append(root);
   document.body.append(scroller);
-  const tokens = new Uint32Array(WIDTH * ROWS * 3);
-  for (let at = 0; at < WIDTH * ROWS; at++) {
-    tokens[3 * at] = at;
-    tokens[3 * at + 1] = at + 1;
-    tokens[3 * at + 2] = 3;
-  }
+  const tokens = charTokens(WIDTH * ROWS);
   cleanup = paint(root, scroller, tokens);
   const char = root.getBoundingClientRect().width / WIDTH;
   // A position where 9 px of the bottom row show.
@@ -187,12 +184,7 @@ test("text after a gutter that goes past the right edge gets colors in each row 
   const box = root.getBoundingClientRect();
   expect(box.width).toBeLessThan(scroller.clientWidth);
   expect(box.right).toBeGreaterThan(scroller.clientWidth);
-  const tokens = new Uint32Array(COLUMNS * ROWS * 3);
-  for (let at = 0; at < COLUMNS * ROWS; at++) {
-    tokens[3 * at] = at;
-    tokens[3 * at + 1] = at + 1;
-    tokens[3 * at + 2] = 3;
-  }
+  const tokens = charTokens(COLUMNS * ROWS);
   cleanup = paint(root, scroller, tokens);
   await frame();
   const shown = new Set<number>();

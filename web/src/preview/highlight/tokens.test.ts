@@ -3,7 +3,7 @@ import type { LanguageId } from "./languages";
 import { SYNTAX_CLASSES, syntaxPrefix } from "./syntax";
 import { commentSpans } from "./jsonc";
 import { markdownParser } from "./markdown";
-import { CHUNK_MOST, markdownChunks } from "./markdown-mode";
+import { CHUNK_MOST, markdownChunks } from "./markdown-chunks";
 import { syntaxTokens } from "./tokens";
 
 /** The tokens of a text, as "text:class" with no "zs-". */
@@ -485,10 +485,19 @@ describe("order in quotes", () => {
   });
 });
 
+/** Runs `step` and checks that it takes less than 10 s: for a defect whose
+ *  symptom is the time (minutes before the fix), with a large margin. */
+async function withinTime<T>(step: () => Promise<T>): Promise<T> {
+  const started = performance.now();
+  const result = await step();
+  expect(performance.now() - started).toBeLessThan(10_000);
+  return result;
+}
+
 describe("Markdown chunks", () => {
   // As the worker: link references in a window, but not in a long one.
-  const parser = markdownParser("minimal");
-  const outline = markdownParser("structure");
+  const parser = markdownParser("blocks");
+  const outline = markdownParser("outline");
   const chunksOf = (text: string) => [
     ...markdownChunks(text, (from, to, long) =>
       (long ? outline : parser).parse(text.slice(from, to)),
@@ -558,13 +567,6 @@ describe("Markdown chunks", () => {
     }
   });
 
-  test("code longer than a chunk keeps its colors", async () => {
-    const nested = `- a\n  - b\n\n    \`\`\`js\n${"    let x = 1;\n".repeat(1500)}    const tail = 42;\n    \`\`\`\n`;
-    expect(await spans(nested, "markdown", { ms: 60_000 })).toContain("const:keyword");
-    const script = `- <script>${"let x = 1; ".repeat(1600)}const tail = 42;</script>\n`;
-    expect(await spans(script, "markdown", { ms: 60_000 })).toContain("const:keyword");
-  });
-
   test("a window ends at a line, so the parser sees no part of one", () => {
     const text = `${"A paragraph with #tag and `code`.\n".repeat(3000)}`;
     let windows = 0;
@@ -579,37 +581,67 @@ describe("Markdown chunks", () => {
     expect(windows).toBeGreaterThan(3);
   });
 
-  test("code in containers keeps its colors: tabs, CRLF, nested marks, indented quotes", async () => {
-    const tail = "const tail = 42;";
-    const cases = [
-      // A quote in a list item, with tabs.
+  // Code longer than a chunk, after a cut or in containers, keeps its
+  // colors to the `const` near its end.
+  const tail = "const tail = 42;";
+  const fence = (indent: string) => `${indent}\`\`\`js\n${`${indent}let x = 1;\n`.repeat(1500)}`;
+  const longCode: [string, string][] = [
+    [
+      "in a nested list item",
+      `- a\n  - b\n\n    \`\`\`js\n${"    let x = 1;\n".repeat(1500)}    ${tail}\n    \`\`\`\n`,
+    ],
+    [
+      "a script on one line in a list item",
+      `- <script>${"let x = 1; ".repeat(1600)}${tail}</script>\n`,
+    ],
+    [
+      "in a quote in a list item, with tabs",
       `-\t> \`\`\`js\n${"\t> let x = 1;\n".repeat(1500)}\t> ${tail}\n\t> \`\`\`\n`,
-      // CRLF, with a blank line in the code.
+    ],
+    [
+      "with CRLF and blank lines",
       `- a\r\n- b\r\n\r\n  \`\`\`js\r\n${"  let x = 1;\r\n\r\n".repeat(1000)}  ${tail}\r\n  \`\`\`\r\n`,
-      // Two marks on one line.
+    ],
+    [
+      "after two marks on one line",
       `- - \`\`\`js\n${"    let x = 1;\n".repeat(1500)}    ${tail}\n    \`\`\`\n`,
-      // A quote that goes on with more indent.
+    ],
+    [
+      "in a quote that goes on with more indent",
       `> \`\`\`js\n${"    > let x = 1;\n".repeat(1200)}    > ${tail}\n> \`\`\`\n`,
-    ];
-    for (const text of cases) {
-      expect(await spans(text, "markdown", { ms: 60_000 }), text.slice(0, 12)).toContain(
-        "const:keyword",
-      );
-    }
-  });
-
-  test("code in containers keeps its colors: more marks and tabs, and the text after it", async () => {
-    const tail = "const tail = 42;";
-    for (const text of [
+    ],
+    [
+      "after a list mark and a tab in a quote",
       `> -\t\`\`\`js\n${">   let x = 1;\n".repeat(1500)}>   ${tail}\n>   \`\`\`\n`,
-      // The inner item's text starts at column 6, after the tab.
+    ],
+    // The inner item's text starts at column 6, after the tab.
+    [
+      "after a tab between two marks",
       `-\t- \`\`\`js\n${"      let x = 1;\n".repeat(1500)}      ${tail}\n      \`\`\`\n`,
-    ]) {
-      expect(await spans(text, "markdown", { ms: 60_000 }), text.slice(0, 8)).toContain(
-        "const:keyword",
-      );
-    }
-    // The text after long code in a nested item stays in the item.
+    ],
+    [
+      "closed at the end, after a cut in a paragraph",
+      `${"words in a long paragraph\n".repeat(700)}\n${fence("  ")}  ${tail}\n  \`\`\`\n`,
+    ],
+    // As the first read of a long entry: the closing fence is past it.
+    [
+      "open at the end, after a cut in a paragraph",
+      `${"words in a long paragraph\n".repeat(700)}\n${fence("  ")}  ${tail}\n`,
+    ],
+    // A table after the list ends it there, also when the code has a line
+    // over a chunk.
+    ...(["let x = 1;\n".repeat(1500), `${"let x = 1; ".repeat(2000)}\n`].map((body, index) => [
+      `before a table after the list (${index})`,
+      `- a\n  - b\n\n    \`\`\`js\n${body.replace(/^/gm, "    ")}    \`\`\`\n\n    \`\`\`js\n    ${tail}\n    \`\`\`\n\n    prose\n| a | b |\n| - | - |\n${"| 1 | 2 |\n".repeat(2000)}`,
+    ]) as [string, string][]),
+  ];
+  for (const [label, text] of longCode) {
+    test(`long code ${label} keeps its colors`, async () => {
+      expect(await spans(text, "markdown", { ms: 60_000 })).toContain("const:keyword");
+    });
+  }
+
+  test("the text after long code in a nested item stays in the item", async () => {
     const nested = `- a\n  - b\n\n    \`\`\`js\n${"    let x = 1;\n".repeat(1500)}    \`\`\`\n\n    # Details\n\n    \`\`\`js\n    ${tail}\n    \`\`\`\n`;
     const tokens = await spans(nested, "markdown", { ms: 60_000 });
     expect(tokens).toContain(" Details:keyword");
@@ -662,9 +694,7 @@ describe("Markdown chunks", () => {
     // time is the defect, so the test checks it, with a large margin.
     const quote = "> ".repeat(28);
     const text = `${quote}\n${quote}    code\n\n${"some words\n".repeat(3000)}\n# After\n`;
-    const started = performance.now();
-    const result = await syntaxTokens(text, "markdown");
-    expect(performance.now() - started).toBeLessThan(10_000);
+    const result = await withinTime(() => syntaxTokens(text, "markdown"));
     expect(result!.covered).toBe(text.length);
   });
 
@@ -679,42 +709,15 @@ describe("Markdown chunks", () => {
     expect(tokens.filter((token) => token === " After:keyword").length).toBeGreaterThan(4500);
   });
 
-  test("a closed fence at the end, after a cut, keeps its colors", async () => {
-    const text = `${"words in a long paragraph\n".repeat(700)}\n  \`\`\`js\n${"  let x = 1;\n".repeat(1500)}  const tail = 42;\n  \`\`\`\n`;
-    expect(await spans(text, "markdown", { ms: 60_000 })).toContain("const:keyword");
-  });
-
-  test("a table after a list keeps the place where the list ends", async () => {
-    const text = `- a\n  - b\n\n    \`\`\`js\n${"    let x = 1;\n".repeat(1500)}    \`\`\`\n\n    \`\`\`js\n    const tail = 42;\n    \`\`\`\n\n    prose\n| a | b |\n| - | - |\n${"| 1 | 2 |\n".repeat(2000)}`;
-    expect(await spans(text, "markdown", { ms: 60_000 })).toContain("const:keyword");
-  });
-
-  test("a table after a list with a long line in its code keeps where the list ends", async () => {
-    const text = `- a\n  - b\n\n    \`\`\`js\n    ${"let x = 1; ".repeat(2000)}\n    \`\`\`\n\n    \`\`\`js\n    const tail = 42;\n    \`\`\`\n\n    prose\n| a | b |\n| - | - |\n${"| 1 | 2 |\n".repeat(2000)}`;
-    expect(await spans(text, "markdown", { ms: 60_000 })).toContain("const:keyword");
-  });
-
   test("a reference title with no end after long code does not stall the window", async () => {
     const text = `\`\`\`text\n${"line of text\n".repeat(40_000)}\`\`\`\n[ref]: /dest "open\n${"line\n".repeat(90_000)}\n# Title\n`;
-    const started = performance.now();
-    const result = await syntaxTokens(text, "markdown", { chars: text.length });
-    // The time is the defect here, with a large margin.
-    expect(performance.now() - started).toBeLessThan(10_000);
+    const result = await withinTime(() => syntaxTokens(text, "markdown", { chars: text.length }));
     expect(result).toBeDefined();
-  });
-
-  test("a cut in a paragraph at the top does not cut a fence that the text ends in", async () => {
-    // As the first read of a long entry: the closing fence is past it.
-    const text = `${"words in a long paragraph\n".repeat(700)}\n  \`\`\`js\n${"  let x = 1;\n".repeat(1500)}  const tail = 42;\n`;
-    expect(await spans(text, "markdown", { ms: 60_000 })).toContain("const:keyword");
   });
 
   test("a long line after long code does not slow the window that grows over it", async () => {
     const text = `- a\n\n  \`\`\`js\n${"  let x = 1;\n".repeat(1500)}  \`\`\`\n\n  words\n  |\n  ${" ".repeat(96 * 1024)}x\n`;
-    const started = performance.now();
-    const result = await syntaxTokens(text, "markdown", { chars: text.length });
-    // The time is the defect here, with a large margin.
-    expect(performance.now() - started).toBeLessThan(10_000);
+    const result = await withinTime(() => syntaxTokens(text, "markdown", { chars: text.length }));
     expect(result!.covered).toBe(text.length);
   });
 
@@ -815,26 +818,6 @@ describe("Markdown chunks", () => {
   test("a JSON sample with many brackets leaves the links of the text", async () => {
     const text = `[Docs](guide.md)\n\n\`\`\`json\n${"[".repeat(1005)}${"]".repeat(1005)}\n\`\`\`\n`;
     expect(await spans(text, "markdown")).toContain("guide.md:string");
-  });
-
-  test("the minimal parse has headings, quotes, lists and code blocks, but no inline syntax", async () => {
-    const text = "# Title\n\n> *a* [b](c) `d`\n\n```rust\nfn e() {}\n```\n";
-    const result = await syntaxTokens(text, "markdown", { minimal: true });
-    const tokens: string[] = [];
-    for (let at = 0; at < result!.tokens.length; at += 3) {
-      tokens.push(
-        `${text.slice(result!.tokens[at], result!.tokens[at + 1])}:${SYNTAX_CLASSES[result!.tokens[at + 2]!]!.slice(3)}`,
-      );
-    }
-    expect(tokens).toEqual([
-      "#:meta",
-      " Title:keyword",
-      ">:meta",
-      "```:meta",
-      "rust:name",
-      "fn:keyword",
-      "```:meta",
-    ]);
   });
 });
 

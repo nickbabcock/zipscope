@@ -2,26 +2,15 @@
 // and the preview paints the tokens as CSS highlights on the text nodes.
 // The tests check the registry, the colors that the built stylesheet gives
 // and the pixels on the screen.
-import { writeFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { contentZip } from "./content-zip";
-import type { ContentEntry } from "./content-zip";
-import { openArchive, waitForOutcome } from "./listing";
+import { openEntries, previewEntry as preview } from "./preview-page";
 
-async function open(page: Page, entries: ContentEntry[], file = "syntax.zip") {
-  const path = test.info().outputPath(file);
-  writeFileSync(path, contentZip(entries));
-  await page.goto("/");
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await openArchive(page, path);
-  const result = await waitForOutcome(page);
-  expect(result.outcome, result.status).toBe("complete");
-}
+const open = (page: Page, entries: Parameters<typeof openEntries>[1]) =>
+  openEntries(page, entries, "syntax.zip");
 
-async function preview(page: Page, label: string) {
-  await page.locator('#list-viewport [data-part="label"]', { hasText: label }).first().dblclick();
-}
+/** The color of names (`syntaxName`, blue-800) in light. */
+const NAME_RGB: [number, number, number] = [25, 60, 184];
 
 /** The count of ranges of each syntax highlight of the window. */
 function ranges(page: Page): Promise<Record<string, number>> {
@@ -87,9 +76,9 @@ test("colors a JSON entry, and the text stays plain text", async ({ page }) => {
   const color = await line.evaluate(
     (element) => getComputedStyle(element, "::highlight(zs-name)").color,
   );
-  expect(color).toBe("rgb(25, 60, 184)");
+  expect(color).toBe(`rgb(${NAME_RGB.join(", ")})`);
   // And the screen shows it.
-  expect(await hasColor(page, "#preview-text", [25, 60, 184])).toBe(true);
+  expect(await hasColor(page, "#preview-text", NAME_RGB)).toBe(true);
   // The DOM has only the text: one text node for each line.
   expect(await text.locator("span").count()).toBe(0);
 });
@@ -207,7 +196,7 @@ test("a long text gets colors where it shows, also after Load more", async ({ pa
   await expect.poll(async () => (await span(page, "zs-name")).high).toBeGreaterThan(1_000_000);
   expect((await span(page, "zs-name")).low).toBeGreaterThan(900_000);
   // The one text node shows the colors.
-  expect(await hasColor(page, "#preview-content", [25, 60, 184])).toBe(true);
+  expect(await hasColor(page, "#preview-content", NAME_RGB)).toBe(true);
   await page.locator("#preview-more").click();
   await expect.poll(async () => (await span(page, "zs-name")).length).toBe(body.length);
   await scrollTo(page, 1);
@@ -228,7 +217,7 @@ test("a minified line gets colors where it shows", async ({ page }) => {
       return shown.low < body.length / 2 && shown.high > body.length / 2;
     })
     .toBe(true);
-  expect(await hasColor(page, "#preview-content", [25, 60, 184])).toBe(true);
+  expect(await hasColor(page, "#preview-content", NAME_RGB)).toBe(true);
 });
 
 test("the popup paints in its own window", async ({ page }) => {
@@ -245,7 +234,7 @@ test("the popup paints in its own window", async ({ page }) => {
   await expect.poll(async () => (await ranges(popup))["zs-name"] ?? 0).toBe(3);
   // The pane preview closed, so the app window has no ranges.
   await expect.poll(async () => total(await ranges(page))).toBe(0);
-  expect(await hasColor(popup, "#preview-text", [25, 60, 184])).toBe(true);
+  expect(await hasColor(popup, "#preview-text", NAME_RGB)).toBe(true);
   // The popup follows the selection.
   await page.locator("#list-viewport").focus();
   await page.keyboard.press("ArrowDown");
