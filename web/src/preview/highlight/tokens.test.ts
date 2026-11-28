@@ -642,6 +642,18 @@ describe("Markdown chunks", () => {
     for (const [from] of chunks.slice(1)) expect(text.slice(from, from + 2)).toBe("- ");
   });
 
+  test("a chunk does not start at a nested list item", async () => {
+    const intro = `${"word ".repeat(3218)}\n\n`;
+    const section = `- parent\n${"  - a nested item with words\n".repeat(16)}\n  # Details\n\n    \`\`\`js\n    const tail = 42;\n    \`\`\`\n`;
+    const text = intro + section;
+    const tokens = await spans(text, "markdown", { ms: 60_000 });
+    expect(tokens).toContain("const:keyword");
+    const many = `${intro}${section.repeat(40)}`;
+    const chunks = chunksOf(many);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const [from] of chunks.slice(1)) expect(many.slice(from, from + 4)).not.toBe("  - ");
+  });
+
   test("the context of a chunk stays as the parser reads it", async () => {
     const filler = `${"word ".repeat(3000)}\n\n`;
     // A link reference before HTML: the HTML is not a paragraph.

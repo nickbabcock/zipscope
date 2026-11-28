@@ -57,10 +57,10 @@ function cutAt(text: string, at: number): number {
 /**
  * The places of a window (from `start`) where a chunk can start, in order,
  * and the code and raw HTML of the window. A chunk can start at the line of
- * a block at the top, of a list item, or of a block in a quote out of list
- * items, when that line has only an open prefix before it. Not at another
- * block of a list item: the next chunk would read the lines after it out of
- * the item, and its code with an indent of 4 as indented code.
+ * a block at the top, or of a block or a list item out of list items (in a
+ * list at the top, or in a quote), when that line has only an open prefix
+ * before it. Not in a list item: the next chunk would read the lines after
+ * it out of the item, and its code with an indent of 4 as indented code.
  */
 function structureOf(tree: Tree, text: string, start: number) {
   const starts: number[] = [];
@@ -70,7 +70,7 @@ function structureOf(tree: Tree, text: string, start: number) {
       if (child.name === "QuoteMark" || child.name === "ListMark") continue;
       const at = start + child.from;
       const line = lineStart(text, at);
-      const place = node.name === "Document" || child.name === "ListItem" || !inItem;
+      const place = node.name === "Document" || !inItem;
       if (place && line > start && OPEN_PREFIX.test(text.slice(line, at))) starts.push(line);
       if (LINEAR.has(child.name)) code.push(child);
       else if (CONTAINERS.has(child.name)) visit(child, inItem || child.name === "ListItem");
