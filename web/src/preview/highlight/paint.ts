@@ -7,7 +7,7 @@
 // ranges in the registry: 50 000 ranges give frames of 250 ms in Chromium.
 // A text with few tokens gets all its ranges at once. A larger text gets
 // only the ranges near the part that shows, and they follow the scroll.
-import { SYNTAX_CLASSES } from "./tokens";
+import { SYNTAX_CLASSES } from "./syntax";
 
 /** A text with at most this many tokens gets all its ranges at once. */
 export const PAINT_ALL = 10_000;
@@ -83,54 +83,68 @@ export function paint(root: Element, scroller: Element, tokens: Uint32Array): ()
   const count = tokens.length / 3;
 
   let painted: [Highlight, StaticRange][] = [];
-  /** The characters that have their ranges. */
+  /** The characters that have their ranges, and the part that showed when
+   *  they were painted. */
   let from = 0;
   let to = 0;
+  let shownFrom = 0;
+  let shownTo = 0;
   const clear = () => {
     for (const [highlight, range] of painted) highlight.delete(range);
     painted = [];
   };
 
-  /** Paints the tokens that end after `start` and start before `end`. */
-  const paintSpan = (start: number, end: number) => {
-    clear();
-    from = start;
-    to = end;
-    /** The end of the last range. */
-    let reached = start;
-    let token = search(count, (index) => tokens[3 * index + 1]! > start);
-    for (; token < count && painted.length < PAINT_RANGES; token++) {
-      const tokenFrom = Math.max(tokens[3 * token]!, start);
-      if (tokenFrom >= end) break;
-      const tokenTo = Math.min(tokens[3 * token + 1]!, end);
+  /** The ranges of a token, clipped to `start..end`, one for each node. */
+  const pieces = (token: number, start: number, end: number) => {
+    const out: { node: number; from: number; to: number }[] = [];
+    const tokenTo = Math.min(tokens[3 * token + 1]!, end);
+    let at = Math.max(tokens[3 * token]!, start);
+    let node = search(nodes.length, (index) => bases[index]! > at) - 1;
+    while (node >= 0 && node < nodes.length && at < tokenTo) {
+      const stop = Math.min(tokenTo, bases[node]! + nodes[node]!.length);
+      out.push({ node, from: at, to: stop });
+      // The token goes on in the next node: the next line.
+      at = stop;
+      node++;
+    }
+    return out;
+  };
+
+  /**
+   * Adds the ranges of the tokens in `start..end` while there are fewer
+   * than `most` ranges, from `start` on, or back from `end`. Returns the
+   * offset that the ranges reached: `end`, or `start` back, when all fit.
+   */
+  const add = (start: number, end: number, forward: boolean, most: number): number => {
+    if (start >= end) return forward ? end : start;
+    const first = search(count, (index) => tokens[3 * index + 1]! > start);
+    const last = search(count, (index) => tokens[3 * index]! >= end) - 1;
+    for (let step = 0; step <= last - first; step++) {
+      const token = forward ? first + step : last - step;
       const highlight = highlights[tokens[3 * token + 2]!];
       if (highlight === undefined) continue;
-      let node = search(nodes.length, (index) => bases[index]! > tokenFrom) - 1;
-      let at = tokenFrom;
-      while (node >= 0 && node < nodes.length && at < tokenTo && painted.length < PAINT_RANGES) {
-        const base = bases[node]!;
-        const stop = Math.min(tokenTo, base + nodes[node]!.length);
+      const parts = pieces(token, start, end);
+      if (!forward) parts.reverse();
+      for (const part of parts) {
+        if (painted.length >= most) return forward ? part.from : part.to;
         const range = new view.StaticRange({
-          startContainer: nodes[node]!,
-          startOffset: at - base,
-          endContainer: nodes[node]!,
-          endOffset: stop - base,
+          startContainer: nodes[part.node]!,
+          startOffset: part.from - bases[part.node]!,
+          endContainer: nodes[part.node]!,
+          endOffset: part.to - bases[part.node]!,
         });
         highlight.add(range);
         painted.push([highlight, range]);
-        reached = stop;
-        // The token goes on in the next node: the next line.
-        at = stop;
-        node++;
       }
     }
-    // The ranges ran out before `end`: the next update paints from there.
-    if (painted.length === PAINT_RANGES) to = reached;
+    return forward ? end : start;
   };
 
+  // Paint all, unless the ranges run out: a block comment over many lines
+  // has a range on each line.
   if (count <= PAINT_ALL) {
-    paintSpan(0, length);
-    return clear;
+    if (add(0, length, true, PAINT_RANGES) === length) return clear;
+    clear();
   }
 
   /** The offset in the text at a point of the window, or undefined. */
@@ -167,18 +181,36 @@ export function paint(root: Element, scroller: Element, tokens: Uint32Array): ()
     return [Math.min(first, last), Math.max(first, last)];
   };
 
+  /** Paints the part that shows first, then the text after it and the
+   *  text before it, with half of the ranges that are left each. */
+  const paintAround = (first: number, last: number) => {
+    clear();
+    const margin = Math.max(MARGIN_CHARS, last - first);
+    shownFrom = first;
+    shownTo = last;
+    to = add(first, last, true, PAINT_RANGES);
+    from = first;
+    if (to < last) return;
+    to = add(
+      last,
+      Math.min(length, last + 2 * margin),
+      true,
+      painted.length + (PAINT_RANGES - painted.length) / 2,
+    );
+    from = add(Math.max(0, first - margin), first, false, PAINT_RANGES);
+  };
+
   const update = () => {
     const shown = visible();
     if (shown === undefined) return;
     const [first, last] = shown;
-    const margin = Math.max(MARGIN_CHARS, last - first);
-    // Paint again only when the part that shows nears an end of the span
-    // that has its ranges.
+    // Paint again only when the part that shows went half of the way to an
+    // end of the span that has its ranges.
     const inside =
       painted.length > 0 &&
-      first >= from + (from === 0 ? 0 : margin / 2) &&
-      last <= to - (to >= length ? 0 : margin / 2);
-    if (!inside) paintSpan(Math.max(0, first - margin), Math.min(length, last + 2 * margin));
+      first >= from + (from === 0 ? 0 : (shownFrom - from) / 2) &&
+      last <= to - (to === length ? 0 : (to - shownTo) / 2);
+    if (!inside) paintAround(first, last);
   };
 
   let frame: number | undefined;

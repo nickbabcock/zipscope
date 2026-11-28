@@ -6,24 +6,49 @@ import { configureNesting, parser as html } from "@lezer/html";
 import { parser as javascript } from "@lezer/javascript";
 import { parser as json } from "@lezer/json";
 
-const typeOf = (attrs: Record<string, string>) => attrs.type?.trim().toLowerCase();
+/** The JavaScript MIME types of the MIME Sniffing standard. */
+const JAVASCRIPT_TYPES = new Set([
+  "application/ecmascript",
+  "application/javascript",
+  "application/x-ecmascript",
+  "application/x-javascript",
+  "text/ecmascript",
+  "text/javascript",
+  "text/javascript1.0",
+  "text/javascript1.1",
+  "text/javascript1.2",
+  "text/javascript1.3",
+  "text/javascript1.4",
+  "text/javascript1.5",
+  "text/jscript",
+  "text/livescript",
+  "text/x-ecmascript",
+  "text/x-javascript",
+]);
 
-/** No type, a JavaScript type or "module". */
+/** The type of a script: the value of its `type` attribute in any case of
+ *  letters, without parameters, in lower case. Undefined with none. */
+function typeOf(attrs: Record<string, string>): string | undefined {
+  for (const [name, value] of Object.entries(attrs)) {
+    if (name.toLowerCase() === "type") return value.split(";", 1)[0]!.trim().toLowerCase();
+  }
+  return undefined;
+}
+
+/** A script with no type, an empty type, a JavaScript type or "module". */
 const isScript = (attrs: Record<string, string>) => {
   const type = typeOf(attrs);
-  return (
-    type === undefined ||
-    type === "" ||
-    /^(?:module|(?:text|application)\/(?:java|ecma)script)$/.test(type)
-  );
+  return type === undefined || type === "" || type === "module" || JAVASCRIPT_TYPES.has(type);
 };
 
-/** JSON, JSON-LD and import maps. */
+/** JSON, a JSON type (`+json`), import maps and speculation rules. */
 const isJson = (attrs: Record<string, string>) => {
   const type = typeOf(attrs);
   return (
     type !== undefined &&
-    /^(?:importmap|speculationrules|application\/(?:[\w.+-]+\+)?json)$/.test(type)
+    (type === "importmap" ||
+      type === "speculationrules" ||
+      /^(?:application|text)\/(?:[\w.+-]+\+)?json$/.test(type))
   );
 };
 

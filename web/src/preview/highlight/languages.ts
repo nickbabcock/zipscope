@@ -149,12 +149,17 @@ export function languageOf(name: string, text: string): LanguageId | undefined {
     const byExtension = own(EXTENSIONS, base.slice(dot + 1));
     if (byExtension !== undefined) return byExtension;
   }
-  const shebang = /^#![ \t]*(\S+)(?:[ \t]+(\S+))?/.exec(text.slice(0, 256));
+  const shebang = /^#![ \t]*([^\r\n]*)/.exec(text.slice(0, 256));
   if (shebang === null) return undefined;
-  const command = shebang[1]!.slice(shebang[1]!.lastIndexOf("/") + 1);
-  // `#!/usr/bin/env python3` names the interpreter after env.
-  const interpreter = command === "env" ? shebang[2] : command;
-  return interpreter === undefined ? undefined : own(INTERPRETERS, interpreter);
+  const words = shebang[1]!.split(/[ \t]+/).filter((word) => word !== "");
+  let command = words.shift();
+  // `#!/usr/bin/env python3` names the interpreter after env, also after
+  // its options and variables: `#!/usr/bin/env -S deno run`.
+  if (command?.slice(command.lastIndexOf("/") + 1) === "env") {
+    command = words.find((word) => !word.startsWith("-") && !word.includes("="));
+  }
+  if (command === undefined) return undefined;
+  return own(INTERPRETERS, command.slice(command.lastIndexOf("/") + 1));
 }
 
 /** The language of the info string of a fenced code block in Markdown,

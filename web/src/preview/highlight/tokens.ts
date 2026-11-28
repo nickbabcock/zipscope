@@ -8,40 +8,11 @@ import { fenceLanguage } from "./languages";
 import type { LanguageId } from "./languages";
 import { loadMarkdown, loadParser } from "./parsers";
 import type { PlainLanguage } from "./parsers";
+import { SYNTAX_TOKENS, syntaxPrefix } from "./syntax";
+import type { SyntaxTokens } from "./syntax";
 
-/** The classes of the tokens, in the order of their ids. The preview
- *  paints each with `::highlight(<name>)`. */
-export const SYNTAX_CLASSES = [
-  "zs-comment",
-  "zs-keyword",
-  "zs-string",
-  "zs-literal",
-  "zs-name",
-  "zs-meta",
-] as const;
-
-/** The most characters that the worker parses: the first ones, to the end
- *  of a line. The first read of an entry (1 MiB) always fits. */
-export const SYNTAX_CHARS = 2 * 1024 * 1024;
-/** The most tokens of one text. */
-export const SYNTAX_TOKENS = 400_000;
 /** The most languages of the code blocks of one Markdown text. */
 const FENCE_LANGUAGES = 8;
-
-/** The tokens of a text. */
-export interface SyntaxTokens {
-  /** Three numbers for each token, in order: its start, its end (UTF-16
-   *  offsets in the text) and the index of its class. */
-  tokens: Uint32Array;
-  /** The characters that the tokens cover. The text after them shows
-   *  plain. */
-  covered: number;
-}
-
-/** The API of the highlight worker. */
-export interface HighlightWorkerApi {
-  tokens(text: string, language: LanguageId): Promise<SyntaxTokens | undefined>;
-}
 
 /**
  * The class of each tag. A tag takes the class of its nearest parent with
@@ -61,24 +32,31 @@ const highlighter = tagHighlighter([
   { tag: t.meta, class: "5" },
 ]);
 
-/** The parsers that a Markdown text needs for its code blocks. */
-function fenceLanguages(text: string): PlainLanguage[] {
+/**
+ * The parsers that a Markdown text needs for its code blocks, from the
+ * info strings of the blocks that a first parse finds. A line that only
+ * looks like a fence (in a code block, or after a quote mark that the
+ * parser reads as part of the fence) thus loads nothing. At most
+ * `FENCE_LANGUAGES`, in the order of the blocks.
+ */
+async function fenceLanguages(text: string): Promise<PlainLanguage[]> {
   const found = new Set<PlainLanguage>();
-  // The fence takes up to three spaces of indent, then 3 or more ` or ~.
-  for (const match of text.matchAll(/^ {0,3}(?:`{3,}|~{3,})[ \t]*([^\s`]+)/gm)) {
-    const id = fenceLanguage(match[1]!);
-    if (id !== undefined && id !== "markdown") found.add(id);
-    if (found.size === FENCE_LANGUAGES) break;
-  }
-  // Markdown can have HTML.
-  if (/<[a-z!]/i.test(text)) found.add("html");
+  const tree = (await loadMarkdown(new Map())).parse(text);
+  tree.iterate({
+    enter: (node) => {
+      if (node.name === "HTMLBlock" || node.name === "HTMLTag") found.add("html");
+      if (node.name !== "CodeInfo" || found.size >= FENCE_LANGUAGES) return;
+      const id = fenceLanguage(text.slice(node.from, node.to));
+      if (id !== undefined && id !== "markdown") found.add(id);
+    },
+  });
   return [...found];
 }
 
 async function parserOf(language: LanguageId, text: string): Promise<Parser> {
   if (language !== "markdown") return loadParser(language);
   const code = new Map<LanguageId, Parser>();
-  for (const id of fenceLanguages(text)) {
+  for (const id of await fenceLanguages(text)) {
     // A code block whose parser does not load shows plain.
     const parser = await loadParser(id).catch(() => undefined);
     if (parser !== undefined) code.set(id, parser);
@@ -86,12 +64,48 @@ async function parserOf(language: LanguageId, text: string): Promise<Parser> {
   return loadMarkdown(code);
 }
 
-/** The first characters of a text, to the end of a line, up to `limit`.
- *  A text with no line feed there is cut at `limit`. */
-export function syntaxPrefix(text: string, limit = SYNTAX_CHARS): string {
-  if (text.length <= limit) return text;
-  const end = text.lastIndexOf("\n", limit - 1);
-  return text.slice(0, end === -1 ? limit : end + 1);
+/**
+ * The comments of a JSON text (JSON with comments: a line comment, or a
+ * block comment to its end mark), as start and end pairs, and the text with
+ * spaces in their place.
+ * The JSON parser has no comments: it would read a commented key as a key.
+ */
+export function jsonComments(text: string): { text: string; comments: number[] } {
+  const comments: number[] = [];
+  let at = 0;
+  while (at < text.length) {
+    const code = text.charCodeAt(at);
+    if (code === 0x22) {
+      // A string: to the next quote that no backslash escapes, or the line end.
+      at++;
+      while (at < text.length) {
+        const next = text.charCodeAt(at);
+        if (next === 0x5c) at += 2;
+        else if (next === 0x22 || next === 0x0a) break;
+        else at++;
+      }
+      at++;
+    } else if (code === 0x2f && text.charCodeAt(at + 1) === 0x2f) {
+      const end = text.indexOf("\n", at);
+      comments.push(at, end === -1 ? text.length : end);
+      at = end === -1 ? text.length : end;
+    } else if (code === 0x2f && text.charCodeAt(at + 1) === 0x2a) {
+      const end = text.indexOf("*/", at + 2);
+      comments.push(at, end === -1 ? text.length : end + 2);
+      at = end === -1 ? text.length : end + 2;
+    } else {
+      at++;
+    }
+  }
+  if (comments.length === 0) return { text, comments };
+  let masked = "";
+  let last = 0;
+  for (let index = 0; index < comments.length; index += 2) {
+    const [from, to] = [comments[index]!, comments[index + 1]!];
+    masked += text.slice(last, from) + text.slice(from, to).replace(/[^\r\n]/g, " ");
+    last = to;
+  }
+  return { text: masked + text.slice(last), comments };
 }
 
 /** Thrown to stop `highlightTree` at the token limit. */
@@ -115,29 +129,42 @@ export async function syntaxTokens(
   } catch {
     return undefined;
   }
+  const { text: source, comments } =
+    language === "json" ? jsonComments(prefix) : { text: prefix, comments: [] };
   let out = new Uint32Array(3 * 1024);
   let count = 0;
   let covered = prefix.length;
+  const push = (from: number, to: number, id: number) => {
+    if (count === most) {
+      covered = from;
+      throw FULL;
+    }
+    if (3 * count === out.length) {
+      const grown = new Uint32Array(out.length * 2);
+      grown.set(out);
+      out = grown;
+    }
+    out[3 * count] = from;
+    out[3 * count + 1] = to;
+    out[3 * count + 2] = id;
+    count++;
+  };
+  /** The next comment of a JSON text, in order with the other tokens. */
+  let comment = 0;
+  const commentsBefore = (offset: number) => {
+    for (; comment < comments.length && comments[comment]! < offset; comment += 2) {
+      push(comments[comment]!, comments[comment + 1]!, 0);
+    }
+  };
   try {
-    const tree = parser.parse(prefix);
+    const tree = parser.parse(source);
     highlightTree(tree, highlighter, (from, to, classes) => {
-      if (count === most) {
-        covered = from;
-        throw FULL;
-      }
+      commentsBefore(from);
       // A token in a styled parent has the classes of both: the inner one,
       // at the end, wins.
-      const id = Number(classes.slice(classes.lastIndexOf(" ") + 1));
-      if (3 * count === out.length) {
-        const grown = new Uint32Array(out.length * 2);
-        grown.set(out);
-        out = grown;
-      }
-      out[3 * count] = from;
-      out[3 * count + 1] = to;
-      out[3 * count + 2] = id;
-      count++;
+      push(from, to, Number(classes.slice(classes.lastIndexOf(" ") + 1)));
     });
+    commentsBefore(Infinity);
   } catch (error) {
     if (error !== FULL) return undefined;
   }

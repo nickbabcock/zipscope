@@ -461,10 +461,14 @@ function TextLines(props: { text: string; name: string; highlighter: Highlighter
     if (language === undefined || shown === undefined || !canPaint(shown)) return;
     let gone = false;
     let remove: (() => void) | undefined;
-    void props.highlighter.tokens(text, language).then((result) => {
-      if (gone || result === undefined || !shown.isConnected) return;
-      remove = paint(shown, shown.closest("#preview-content") ?? shown, result.tokens);
-    });
+    props.highlighter.tokens(text, language).then(
+      (result) => {
+        if (gone || result === undefined || !shown.isConnected) return;
+        remove = paint(shown, shown.closest("#preview-content") ?? shown, result.tokens);
+      },
+      // The text stays plain.
+      () => {},
+    );
     return () => {
       gone = true;
       remove?.();

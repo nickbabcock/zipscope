@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import type * as Comlink from "comlink";
 import { Highlighter } from "./client";
-import type { HighlightWorkerApi, SyntaxTokens } from "./tokens";
+import type { HighlightWorkerApi, SyntaxTokens } from "./syntax";
 
 /** A fake worker whose parses end when the test says. */
 function fakeWorkers() {
@@ -81,6 +81,32 @@ describe("Highlighter", () => {
     expect(await running).toBeUndefined();
     expect(fake.started[0]!.terminated).toBe(true);
     highlighter.dispose();
+  });
+
+  test("a worker that does not start gives undefined", async () => {
+    const highlighter = new Highlighter({
+      start: () => {
+        throw new DOMException("blocked", "SecurityError");
+      },
+    });
+    expect(await highlighter.tokens("a", "json")).toBeUndefined();
+  });
+
+  test("only the part that gets colors goes to the worker", async () => {
+    let sent = "";
+    const highlighter = new Highlighter({
+      start: () => ({
+        worker: { terminate: () => {} },
+        api: {
+          tokens: (text: string) => {
+            sent = text;
+            return Promise.resolve(undefined);
+          },
+        } as unknown as Comlink.Remote<HighlightWorkerApi>,
+      }),
+    });
+    await highlighter.tokens("x".repeat(3 * 1024 * 1024), "json");
+    expect(sent).toHaveLength(2 * 1024 * 1024);
   });
 
   test("a worker that fails gives undefined", async () => {

@@ -37,6 +37,7 @@
     "src/preview/highlight/markdown.ts",
     "src/preview/highlight/parsers.ts",
     "src/preview/highlight/php.ts",
+    "src/preview/highlight/syntax.ts",
     "src/preview/highlight/tokens.ts",
     "src/store/reader.ts",
     "browser/*-worker.ts",

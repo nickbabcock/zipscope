@@ -4,7 +4,7 @@
 // when a newer text replaces it.
 import * as Comlink from "comlink";
 import { syntaxTokens } from "./tokens";
-import type { HighlightWorkerApi } from "./tokens";
+import type { HighlightWorkerApi } from "./syntax";
 
 const api: HighlightWorkerApi = {
   async tokens(text, language) {

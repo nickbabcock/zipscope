@@ -2,7 +2,8 @@
 // pane and the popup do not stop the parses of each other.
 import * as Comlink from "comlink";
 import type { LanguageId } from "./languages";
-import type { HighlightWorkerApi, SyntaxTokens } from "./tokens";
+import { syntaxPrefix } from "./syntax";
+import type { HighlightWorkerApi, SyntaxTokens } from "./syntax";
 
 /** How long one parse can take. Then the worker stops and the text shows
  *  plain. */
@@ -33,7 +34,13 @@ export class Highlighter {
   /** The tokens of `text`, or undefined when it shows plain. */
   async tokens(text: string, language: LanguageId): Promise<SyntaxTokens | undefined> {
     this.stop();
-    const running = (this.running ??= this.deps.start());
+    let running: NonNullable<typeof this.running>;
+    try {
+      running = this.running ??= this.deps.start();
+    } catch {
+      // The browser did not start the worker: the text shows plain.
+      return undefined;
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ended = new Promise<undefined>((resolve) => {
       this.end = () => resolve(undefined);
@@ -43,8 +50,8 @@ export class Highlighter {
       }, this.deps.wait ?? SYNTAX_WAIT_MS);
     });
     try {
-      const result = await Promise.race([running.api.tokens(text, language), ended]);
-      return result;
+      // Only the part that gets colors goes to the worker.
+      return await Promise.race([running.api.tokens(syntaxPrefix(text), language), ended]);
     } catch {
       return undefined;
     } finally {

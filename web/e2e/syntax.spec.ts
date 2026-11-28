@@ -87,9 +87,9 @@ test("colors a JSON entry, and the text stays plain text", async ({ page }) => {
   const color = await line.evaluate(
     (element) => getComputedStyle(element, "::highlight(zs-name)").color,
   );
-  expect(color).toBe("rgb(20, 71, 230)");
+  expect(color).toBe("rgb(25, 60, 184)");
   // And the screen shows it.
-  expect(await hasColor(page, "#preview-text", [20, 71, 230])).toBe(true);
+  expect(await hasColor(page, "#preview-text", [25, 60, 184])).toBe(true);
   // The DOM has only the text: one text node for each line.
   expect(await text.locator("span").count()).toBe(0);
 });
@@ -112,20 +112,51 @@ test("a text with no language has no colors, and a new entry drops the old color
   expect(await painted(page, "zs-name")).toEqual([]);
 });
 
-test("a slow parse that a new entry replaces paints nothing", async ({ page }) => {
-  // About 1 MiB of nested JSON takes a while to parse.
-  const big = `[${'{"k": [1, 2, "s"]},\n'.repeat(50_000)}0]\n`;
+test("a parse that ends after the preview moved on paints nothing", async ({ page }) => {
   await open(page, [
-    { name: "big.json", data: Buffer.from(big) },
-    { name: "small.txt", data: Buffer.from("plain\n") },
+    { name: "a.json", data: Buffer.from('{"old": 1}\n') },
+    { name: "b.txt", data: Buffer.from("plain\n") },
+    { name: "c.rs", data: Buffer.from("fn main() {}\n") },
   ]);
-  await preview(page, "big.json");
-  await expect(page.locator("#preview-text")).toContainText('{"k": [1, 2, "s"]}');
-  await preview(page, "small.txt");
+  // Hold the script of the highlight worker, so its first parse ends only
+  // after the preview shows another entry.
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let requested = false;
+  await page.route(/\/assets\/worker-[^/]+\.js$/, async (route) => {
+    requested = true;
+    await held;
+    await route.continue();
+  });
+  await preview(page, "a.json");
+  await expect.poll(() => requested).toBe(true);
+  await preview(page, "b.txt");
   await expect(page.locator("#preview-text")).toHaveText("plain\n");
-  // Longer than the parse would take.
-  await page.waitForTimeout(3000);
-  expect(total(await ranges(page))).toBe(0);
+  release();
+  await preview(page, "c.rs");
+  await expect.poll(async () => painted(page, "zs-keyword")).toEqual(["fn"]);
+  // The parse of a.json never paints, also not in the text of c.rs.
+  expect(await painted(page, "zs-name")).toEqual([]);
+  expect(await painted(page, "zs-literal")).toEqual([]);
+});
+
+test("a selection copies the text alone, as in a text with no colors", async ({ page }) => {
+  await open(page, [
+    { name: "package.json", data: Buffer.from(json) },
+    { name: "package.txt", data: Buffer.from(json) },
+  ]);
+  const selectAll = () =>
+    page.locator("#preview-text").evaluate((element) => {
+      getSelection()!.selectAllChildren(element);
+      return getSelection()!.toString();
+    });
+  await preview(page, "package.txt");
+  await expect(page.locator("#preview-text")).toHaveText(json);
+  const plain = await selectAll();
+  await preview(page, "package.json");
+  await expect.poll(async () => total(await ranges(page))).toBeGreaterThan(0);
+  expect(await selectAll()).toBe(plain);
+  expect(plain).toContain('"private": true');
 });
 
 /** The lowest and the highest offset of the ranges of a highlight, and
@@ -175,6 +206,8 @@ test("a long text gets colors where it shows, also after Load more", async ({ pa
   await scrollTo(page, 1);
   await expect.poll(async () => (await span(page, "zs-name")).high).toBeGreaterThan(1_000_000);
   expect((await span(page, "zs-name")).low).toBeGreaterThan(900_000);
+  // The one text node shows the colors.
+  expect(await hasColor(page, "#preview-content", [25, 60, 184])).toBe(true);
   await page.locator("#preview-more").click();
   await expect.poll(async () => (await span(page, "zs-name")).length).toBe(body.length);
   await scrollTo(page, 1);
@@ -195,7 +228,7 @@ test("a minified line gets colors where it shows", async ({ page }) => {
       return shown.low < body.length / 2 && shown.high > body.length / 2;
     })
     .toBe(true);
-  expect(await hasColor(page, "#preview-content", [20, 71, 230])).toBe(true);
+  expect(await hasColor(page, "#preview-content", [25, 60, 184])).toBe(true);
 });
 
 test("the popup paints in its own window", async ({ page }) => {
@@ -212,7 +245,7 @@ test("the popup paints in its own window", async ({ page }) => {
   await expect.poll(async () => (await ranges(popup))["zs-name"] ?? 0).toBe(3);
   // The pane preview closed, so the app window has no ranges.
   await expect.poll(async () => total(await ranges(page))).toBe(0);
-  expect(await hasColor(popup, "#preview-text", [20, 71, 230])).toBe(true);
+  expect(await hasColor(popup, "#preview-text", [25, 60, 184])).toBe(true);
   // The popup follows the selection.
   await page.locator("#list-viewport").focus();
   await page.keyboard.press("ArrowDown");

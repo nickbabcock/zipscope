@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { LanguageId } from "./languages";
-import { SYNTAX_CLASSES, syntaxPrefix, syntaxTokens } from "./tokens";
+import { SYNTAX_CLASSES, syntaxPrefix } from "./syntax";
+import { jsonComments, syntaxTokens } from "./tokens";
 
 /** The tokens of a text, as "text:class" with no "zs-". */
 async function spans(text: string, language: LanguageId, limits = {}): Promise<string[]> {
@@ -91,6 +92,55 @@ describe("syntaxTokens", () => {
     expect(tokens).not.toContain("3:literal");
   });
 
+  test("JSON with comments: a commented key is a comment, not a key", async () => {
+    const text = '{\n  // "timeout": 4500,\n  "a": 1 /* "b": 2 */, "c": "//x"\n}';
+    expect(await spans(text, "json")).toEqual([
+      '// "timeout": 4500,:comment',
+      '"a":name',
+      "1:literal",
+      '/* "b": 2 */:comment',
+      '"c":name',
+      '"//x":string',
+    ]);
+  });
+
+  test("JSON comments keep the offsets of the text", () => {
+    const { text, comments } = jsonComments('{"a": "/*"} // x\n/* y\nz */ 1 /* open');
+    expect(comments).toEqual([12, 16, 17, 26, 29, 36]);
+    expect(text).toBe('{"a": "/*"}     \n    \n     1        ');
+  });
+
+  test("HTML: the type of a script in any case, with parameters and every JavaScript type", async () => {
+    const tokens = await spans(
+      '<script TYPE="application/json">{"k": 2}</script>' +
+        '<script type="text/jscript">let a = 1;</script>' +
+        '<script type="text/javascript; charset=utf-8">let b = 1;</script>' +
+        '<script Type="text/template">let c = 3;</script>',
+      "html",
+    );
+    expect(tokens).toContain('"k":name');
+    expect(tokens.filter((token) => token === "let:keyword")).toHaveLength(2);
+    expect(tokens).not.toContain("3:literal");
+  });
+
+  test("Markdown: a fence in a quote or a list item gets its language", async () => {
+    const tokens = await spans(
+      "> ```js\n> let a = 1;\n> ```\n\n- item\n\n  ```rust\n  fn b() {}\n  ```\n",
+      "markdown",
+    );
+    expect(tokens).toContain("let:keyword");
+    expect(tokens).toContain("fn:keyword");
+  });
+
+  test("Markdown: lines that only look like fences load no parser", async () => {
+    // Eight fake fences in a code block, then a real Rust block.
+    const fake = ["cpp", "css", "go", "java", "python", "php", "yaml", "xml"]
+      .map((id) => "```" + id)
+      .join("\n");
+    const tokens = await spans("````\n" + fake + "\n````\n\n```rust\nfn a() {}\n```\n", "markdown");
+    expect(tokens).toContain("fn:keyword");
+  });
+
   test("Markdown: headings, code, marks and fenced code in its language", async () => {
     const text =
       "# Title\n\nSome `code`.\n\n```rust\nfn a() {}\n```\n\n```nothing\nfn b() {}\n```\n";
@@ -143,6 +193,19 @@ describe("limits", () => {
     expect(syntaxPrefix("ab\ncd\nef", 5)).toBe("ab\n");
     expect(syntaxPrefix("abcdef", 4)).toBe("abcd");
     expect(syntaxPrefix("abc", 4)).toBe("abc");
+  });
+
+  test("a long line is cut at the limit, not at a line end far before it", () => {
+    const text = `// header\n${"a".repeat(200_000)}`;
+    expect(syntaxPrefix(text, 100_000)).toHaveLength(100_000);
+    // A line end near the limit is the cut.
+    const near = `${"a".repeat(99_000)}\n${"b".repeat(5000)}`;
+    expect(syntaxPrefix(near, 100_000)).toHaveLength(99_001);
+  });
+
+  test("the cut never splits a surrogate pair", () => {
+    expect(syntaxPrefix("ab😀cd", 3)).toBe("ab");
+    expect(syntaxPrefix("ab😀cd", 4)).toBe("ab😀");
   });
 
   test("only the prefix has tokens", async () => {
