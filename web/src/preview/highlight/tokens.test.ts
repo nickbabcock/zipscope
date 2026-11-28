@@ -642,6 +642,32 @@ describe("Markdown chunks", () => {
     for (const [from] of chunks.slice(1)) expect(text.slice(from, from + 2)).toBe("- ");
   });
 
+  test("code that ends at the limit is not cut at its closing fence", async () => {
+    // The closing fence ends at 16 384 (its line feed is there), at the
+    // end of a long list item.
+    const code = "  ```js\n  let a = 1;\n  ```\n";
+    const line = `  ${"word ".repeat(15)}\n`;
+    const room = CHUNK_MOST - "- item\n".length - code.length;
+    const fill = line.repeat(Math.floor(room / line.length));
+    const pad = `  ${"x".repeat(room - fill.length - 2)}\n`;
+    const text = `- item\n${fill}${pad}${code}\n# After\n\n[link](https://x.y)\n${"\nmore words".repeat(100)}\n`;
+    expect(text.indexOf("```\n", text.indexOf("let a")) + 3).toBe(CHUNK_MOST);
+    const tokens = await spans(text, "markdown", { ms: 60_000 });
+    expect(tokens).toContain(" After:keyword");
+    expect(tokens).toContain("https://x.y:string");
+  });
+
+  test("deep quote marks before a block take linear time", async () => {
+    // A regular expression for the marks took 61 s on this text: here the
+    // time is the defect, so the test checks it, with a large margin.
+    const quote = "> ".repeat(28);
+    const text = `${quote}\n${quote}    code\n\n${"some words\n".repeat(3000)}\n# After\n`;
+    const started = performance.now();
+    const result = await syntaxTokens(text, "markdown");
+    expect(performance.now() - started).toBeLessThan(10_000);
+    expect(result!.covered).toBe(text.length);
+  });
+
   test("a chunk does not start at a nested list item", async () => {
     const intro = `${"word ".repeat(3218)}\n\n`;
     const section = `- parent\n${"  - a nested item with words\n".repeat(16)}\n  # Details\n\n    \`\`\`js\n    const tail = 42;\n    \`\`\`\n`;

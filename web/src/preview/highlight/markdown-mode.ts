@@ -34,9 +34,23 @@ const LINEAR = new Set([
 ]);
 /** The blocks whose blocks can start a chunk. */
 const CONTAINERS = new Set(["Document", "BulletList", "OrderedList", "ListItem", "Blockquote"]);
-/** What can come before a block at the start of a chunk: quote marks, and
- *  less than 4 columns of indent, which do not make it indented code. */
-const OPEN_PREFIX = /^(?: {0,3}> ?)* {0,3}(?:(?:[-*+]|\d{1,9}[.)])[ \t]*)?$/;
+/**
+ * True when what comes before a block on its line lets it start a chunk:
+ * quote marks, then less than 4 columns of indent (which do not make it
+ * indented code) and a list mark. A scan, not one regular expression: the
+ * spaces around quote marks would let one take time in 2 ** n.
+ */
+function openPrefix(prefix: string): boolean {
+  let at = 0;
+  for (;;) {
+    let spaces = 0;
+    while (spaces < 3 && prefix[at + spaces] === " ") spaces++;
+    if (prefix[at + spaces] !== ">") break;
+    at += spaces + 1;
+    if (prefix[at] === " ") at++;
+  }
+  return /^ {0,3}(?:(?:[-*+]|\d{1,9}[.)])[ \t]*)?$/.test(prefix.slice(at));
+}
 
 /** The start of the line of `at`. */
 const lineStart = (text: string, at: number) => text.lastIndexOf("\n", at - 1) + 1;
@@ -71,7 +85,7 @@ function structureOf(tree: Tree, text: string, start: number) {
       const at = start + child.from;
       const line = lineStart(text, at);
       const place = node.name === "Document" || !inItem;
-      if (place && line > start && OPEN_PREFIX.test(text.slice(line, at))) starts.push(line);
+      if (place && line > start && openPrefix(text.slice(line, at))) starts.push(line);
       if (LINEAR.has(child.name)) code.push(child);
       else if (CONTAINERS.has(child.name)) visit(child, inItem || child.name === "ListItem");
     }
@@ -96,19 +110,18 @@ function chunkEnd(text: string, start: number, parse: StructureParse): number {
     // The last start at most `CHUNK_MOST` on.
     const within = starts.filter((at) => at <= most).at(-1);
     if (within !== undefined) return within;
-    // The first block goes past `CHUNK_MOST`: when it is code, the chunk
-    // ends after it, else at a line.
-    // Code that the window ends in (or in the blank lines after it, which
-    // the parse does not give to the code yet) can go on after it.
+    // The first block goes past `CHUNK_MOST`: it is cut at a line, or in a
+    // long line; but code that the cut is in, or that the window ends in
+    // (or in the blank lines after it, which the parse does not give to the
+    // code yet) and that can go on after it, is not cut.
+    const line = lineStart(text, most);
+    const cut = line > start ? line : cutAt(text, most);
     const open = (node: SyntaxNode) =>
       end < text.length && /^[\s>]*$/.test(text.slice(start + node.to, end));
     const long = code.find(
-      (node) => start + node.from < most && (start + node.to > most || open(node)),
+      (node) => start + node.from < cut && (start + node.to > cut || open(node)),
     );
-    if (long === undefined) {
-      const line = lineStart(text, most);
-      return line > start ? line : cutAt(text, most);
-    }
+    if (long === undefined) return cut;
     const after = nextLine(text, start + long.to);
     if (!open(long)) {
       // The next start after the code (or the end of the text), so the text
