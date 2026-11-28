@@ -55,60 +55,68 @@ function cutAt(text: string, at: number): number {
 }
 
 /**
- * The places of a window (from `start`) where a chunk can start, in order:
- * the line starts of its blocks and list items, in the containers of the
- * top, whose line has only an open prefix before them. Also the code and
- * raw HTML of the window.
+ * The places of a window (from `start`) where a chunk can start, in order,
+ * and the code and raw HTML of the window. A chunk can start at the line of
+ * a block at the top, of a list item, or of a block in a quote out of list
+ * items, when that line has only an open prefix before it. Not at another
+ * block of a list item: the next chunk would read the lines after it out of
+ * the item, and its code with an indent of 4 as indented code.
  */
 function structureOf(tree: Tree, text: string, start: number) {
   const starts: number[] = [];
   const code: SyntaxNode[] = [];
-  const visit = (node: SyntaxNode) => {
+  const visit = (node: SyntaxNode, inItem: boolean) => {
     for (let child = node.firstChild; child !== null; child = child.nextSibling) {
       if (child.name === "QuoteMark" || child.name === "ListMark") continue;
       const at = start + child.from;
       const line = lineStart(text, at);
-      if (line > start && OPEN_PREFIX.test(text.slice(line, at))) starts.push(line);
+      const place = node.name === "Document" || child.name === "ListItem" || !inItem;
+      if (place && line > start && OPEN_PREFIX.test(text.slice(line, at))) starts.push(line);
       if (LINEAR.has(child.name)) code.push(child);
-      else if (CONTAINERS.has(child.name)) visit(child);
+      else if (CONTAINERS.has(child.name)) visit(child, inItem || child.name === "ListItem");
     }
   };
-  visit(tree.topNode);
+  visit(tree.topNode, false);
   return { starts: [...new Set(starts)].sort((a, b) => a - b), code };
 }
 
-/** Where the chunk that starts at `start` ends. `parse` parses the
- *  structure of a window. */
-function chunkEnd(text: string, start: number, parse: (from: number, to: number) => Tree): number {
+/** Parses the structure of a window of a text: `long` for a window that
+ *  grows over long code, which needs only where the code ends. */
+export type StructureParse = (from: number, to: number, long: boolean) => Tree;
+
+/** Where the chunk that starts at `start` ends. */
+function chunkEnd(text: string, start: number, parse: StructureParse): number {
   const most = start + CHUNK_MOST;
   for (let size = CHUNK_MOST; ; size *= 2) {
     // A window ends at a line, so that the parser sees no part of one.
     const reach = Math.min(text.length, start + size);
     const end =
       reach === text.length ? reach : Math.max(lineStart(text, reach), nextLine(text, start));
-    const { starts, code } = structureOf(parse(start, end), text, start);
+    const { starts, code } = structureOf(parse(start, end, size > CHUNK_MOST), text, start);
     // The last start at most `CHUNK_MOST` on.
     const within = starts.filter((at) => at <= most).at(-1);
     if (within !== undefined) return within;
     // The first block goes past `CHUNK_MOST`: when it is code, the chunk
     // ends after it, else at a line.
-    // Code that reaches the last line of the window can go on after it.
-    const last = end < text.length ? lineStart(text, end - 1) : Infinity;
+    // Code that the window ends in (or in the blank lines after it, which
+    // the parse does not give to the code yet) can go on after it.
+    const open = (node: SyntaxNode) =>
+      end < text.length && /^[\s>]*$/.test(text.slice(start + node.to, end));
     const long = code.find(
-      (node) => start + node.from < most && (start + node.to > most || start + node.to >= last),
+      (node) => start + node.from < most && (start + node.to > most || open(node)),
     );
     if (long === undefined) {
       const line = lineStart(text, most);
       return line > start ? line : cutAt(text, most);
     }
     const after = nextLine(text, start + long.to);
-    // The window shows the end of the code when the code ends before its
-    // last line.
-    if (start + long.to < last) {
+    if (!open(long)) {
       // The next start after the code (or the end of the text), so the text
       // after the code in its containers stays in them; or the line after
       // the code, when more than `CHUNK_MOST` comes between.
       const next = starts.find((at) => at >= after) ?? (end === text.length ? end : undefined);
+      // The window grows until it shows `CHUNK_MOST` after the code.
+      if (next === undefined && end < after + CHUNK_MOST) continue;
       return next !== undefined && next - after <= CHUNK_MOST ? next : after;
     }
   }
@@ -116,14 +124,17 @@ function chunkEnd(text: string, start: number, parse: (from: number, to: number)
 
 /**
  * The chunks of a Markdown text, as [from, to] pairs that follow each
- * other. `parse` parses the structure of the window from `from` to `to`.
+ * other.
  */
-export function* markdownChunks(
-  text: string,
-  parse: (from: number, to: number) => Tree,
-): Generator<[number, number]> {
+export function* markdownChunks(text: string, parse: StructureParse): Generator<[number, number]> {
   for (let start = 0; start < text.length;) {
-    const to = text.length - start <= CHUNK_MOST ? text.length : chunkEnd(text, start, parse);
+    let to: number;
+    if (text.length - start <= CHUNK_MOST) to = text.length;
+    // A chunk that starts in a line goes on with a line of text that was
+    // too long: it is cut again, with no parse of the rest of the line.
+    else if (start > 0 && text[start - 1] !== "\n" && nextLine(text, start) - start > CHUNK_MOST) {
+      to = cutAt(text, start + CHUNK_MOST);
+    } else to = chunkEnd(text, start, parse);
     yield [start, to];
     start = to;
   }

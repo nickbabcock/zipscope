@@ -486,9 +486,13 @@ describe("order in quotes", () => {
 });
 
 describe("Markdown chunks", () => {
-  const parser = markdownParser("structure");
+  // As the worker: link references in a window, but not in a long one.
+  const parser = markdownParser("minimal");
+  const outline = markdownParser("structure");
   const chunksOf = (text: string) => [
-    ...markdownChunks(text, (from, to) => parser.parse(text.slice(from, to))),
+    ...markdownChunks(text, (from, to, long) =>
+      (long ? outline : parser).parse(text.slice(from, to)),
+    ),
   ];
   /** The chunks follow each other over all of the text. */
   const whole = (text: string, chunks: [number, number][]) => {
@@ -627,6 +631,47 @@ describe("Markdown chunks", () => {
       whole(text, chunks);
       expect(chunks.length).toBeGreaterThan(1);
     }
+  });
+
+  test("a chunk starts at a list item, not at another block of one", () => {
+    const item = "- item\n\n  # Details\n\n    ```js\n    let a = 1;\n    ```\n\n";
+    const text = item.repeat(1000);
+    const chunks = chunksOf(text);
+    whole(text, chunks);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const [from] of chunks.slice(1)) expect(text.slice(from, from + 2)).toBe("- ");
+  });
+
+  test("the context of a chunk stays as the parser reads it", async () => {
+    const filler = `${"word ".repeat(3000)}\n\n`;
+    // A link reference before HTML: the HTML is not a paragraph.
+    const html = `${filler}${"[ref]: /url\n<span>\n# Details\n</span>\n\n".repeat(400)}`;
+    expect(await spans(html, "markdown", { ms: 60_000 })).not.toContain(" Details:keyword");
+    // Quoted indented code with blank quote lines in it, past a window.
+    const code = `> para\n>\n${">     let a = 1;\n>\n>\n>\n".repeat(1200)}>\n> # Details\n`;
+    expect(await spans(code, "markdown", { ms: 60_000 })).toContain(" Details:keyword");
+    // The text after long code in a list item, more than a window after
+    // its start.
+    const tail = "const tail = 42;";
+    const nested = `- a\n  - b\n\n    \`\`\`js\n${"    let x = 1;\n".repeat(2100)}    \`\`\`\n\n${"    more words\n".repeat(280)}\n    # Details\n\n    \`\`\`js\n    ${tail}\n    \`\`\`\n`;
+    const tokens = await spans(nested, "markdown", { ms: 60_000 });
+    expect(tokens).toContain(" Details:keyword");
+    expect(tokens).toContain("const:keyword");
+  });
+
+  test("a line of text near the limit is cut with no parse of its rest", async () => {
+    const text = `${"x".repeat(2 * 1024 * 1024 - 100)}\n\n# Details\n`;
+    let parsed = 0;
+    const chunks = [
+      ...markdownChunks(text, (from, to) => {
+        parsed += to - from;
+        return parser.parse(text.slice(from, to));
+      }),
+    ];
+    whole(text, chunks);
+    expect(parsed).toBeLessThan(text.length);
+    const result = await syntaxTokens(text, "markdown", { ms: 60_000, chars: text.length });
+    expect(result!.covered).toBe(text.length);
   });
 
   test("a list too long ends before its last item, other text at a line", () => {
