@@ -677,6 +677,10 @@ describe("Markdown chunks", () => {
       [">     prose\n> | a | b |\n> |---|\n", "> "],
       ["    prose\n | a | b |\n | - - |\n", ""],
       ["    prose\n| a | b |\n| - | - | - |\n", ""],
+      // As Lezer: the first line of the paragraph has a `|`, and the rows
+      // count from the column of the line before them.
+      ["    Pipe it with `a | b`:\n| a | b |\n| - | - |\n", ""],
+      [">     prose\n| a | b |\n> | - |-\n", "> "],
     ].map(([lines, quote], index): [string, string] => {
       const item = `${quote}- a\n${quote}  - b\n${quote}\n`;
       const code = fence(`${quote}    `);
@@ -685,6 +689,15 @@ describe("Markdown chunks", () => {
         `${item}${code}${quote}    \`\`\`\n${quote}\n${lines}${quote}\n${quote}    \`\`\`js\n${quote}    ${tail}\n${quote}    \`\`\`\n`,
       ];
     }),
+    // Lezer reads a row with its carriage return: it is not a delimiter
+    // row with a `|` at its end.
+    [
+      "before a pipe line in the item with CRLF",
+      `- a\n  - b\n\n${fence("    ")}    \`\`\`\n\n    prose\n| a | b |\n| - | - |\n\n    \`\`\`js\n    ${tail}\n    \`\`\`\n`.replace(
+        /\n/g,
+        "\r\n",
+      ),
+    ],
     // Also in a quote, and with an indent that no item holds.
     [
       "before a table after a list in a quote",

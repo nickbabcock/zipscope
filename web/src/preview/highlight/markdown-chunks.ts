@@ -106,8 +106,9 @@ function shallowText(text: string, at: number): number {
   }
 }
 
-/** The cells of a row of a table, as Lezer counts them, or undefined with
- *  no `|` that is not escaped. */
+/** The cells of a row of a table, as Lezer counts them (all but spaces
+ *  and tabs is text, also a carriage return), or undefined with no `|`
+ *  that is not escaped. */
 function cellsOf(row: string): number | undefined {
   let cells = 0;
   let pipe = false;
@@ -127,12 +128,13 @@ function cellsOf(row: string): number | undefined {
   return open ? cells + 1 : cells;
 }
 
-/** True for a delimiter row of a table (`| - | :-: |`), as Lezer reads it:
- *  cells of dashes with a colon at either end, each but the last ended by a
- *  `|`. Lezer's regular expression for it takes time in n * n. */
+/** True for a delimiter row of a table (`| - | :-: |`), as Lezer reads all
+ *  of its line: after quote marks, cells of dashes with a colon at either
+ *  end, each but the last ended by a `|`. Lezer's regular expression for
+ *  it takes time in n * n. */
 function isDelimiterRow(row: string): boolean {
-  const pieces = row.replace(/^[ \t>]*\|?/, "").split("|");
-  const cell = /^[ \t]*:?-+:?[ \t]*$/;
+  const pieces = row.replace(/^[>\s]*\|?/, "").split("|");
+  const cell = /^\s*:?-+:?\s*$/;
   const last = pieces.pop()!;
   return (
     pieces.length > 0 &&
@@ -143,17 +145,19 @@ function isDelimiterRow(row: string): boolean {
 
 /**
  * The first line from `from` to `to`, out of `code`, that starts a table
- * that no list item holds: a line with a `|`, then a delimiter row with as
- * many cells, as Lezer reads a table that interrupts a paragraph. A table
- * ends the list items before it, but the linear parse does not know tables
- * and reads one as more of them. `code` is in text order and does not
- * overlap, so the search is linear.
+ * that no list item holds, as Lezer reads a table that interrupts a
+ * paragraph: a line with a `|`, then a delimiter row with as many cells
+ * from the same column, in a paragraph whose first line has no `|` (true
+ * for `piped`). A table ends the list items before it, but the linear
+ * parse does not know tables and reads one as more of them. `code` is in
+ * text order and does not overlap, so the search is linear.
  */
 function tableStart(
   text: string,
   from: number,
   to: number,
   code: readonly [number, number][],
+  piped: (line: number) => boolean,
 ): number | undefined {
   let span = 0;
   for (let at = from; at < to; at = nextLine(text, at)) {
@@ -161,11 +165,19 @@ function tableStart(
     if (!/[^ \t\r\n]/.test(text[head] ?? "")) continue;
     while (span < code.length && code[span]![1] <= at) span++;
     if (span < code.length && code[span]![0] <= at) continue;
+    // Lezer reads the lines with a carriage return at their end.
     const next = nextLine(text, at);
-    const header = text.slice(head, next).replace(/\r?\n$/, "");
-    const row = text.slice(shallowText(text, next), nextLine(text, next)).replace(/\r?\n$/, "");
+    const header = text.slice(head, next).replace(/\n$/, "");
+    const row = text.slice(next, nextLine(text, next)).replace(/\n$/, "");
     const cells = cellsOf(header);
-    if (cells !== undefined && isDelimiterRow(row) && cellsOf(row) === cells) return at;
+    if (
+      cells !== undefined &&
+      isDelimiterRow(row) &&
+      cellsOf(row.slice(head - at)) === cells &&
+      !piped(at)
+    ) {
+      return at;
+    }
   }
   return undefined;
 }
@@ -232,8 +244,28 @@ function chunkEnd(
       // them. Or the line after the code, when more than
       // `CHUNK_MOST` comes between.
       const spans = code.map((node): [number, number] => [start + node.from, start + node.to]);
+      // A paragraph whose first line has a `|` is a table or not from that
+      // line: Lezer starts no table later in it.
+      // Each paragraph is read once.
+      const firstLines = new Map<number, boolean>();
+      const piped = (line: number) => {
+        for (
+          let node: SyntaxNode | null = tree.resolveInner(line - start, 1);
+          node;
+          node = node.parent
+        ) {
+          if (node.name !== "Paragraph") continue;
+          const first = start + node.from;
+          if (first === line) return false;
+          if (!firstLines.has(first)) {
+            firstLines.set(first, cellsOf(text.slice(first, nextLine(text, first))) !== undefined);
+          }
+          return firstLines.get(first)!;
+        }
+        return false;
+      };
       const next =
-        [starts.find((at) => at >= after), tableStart(text, after, end, spans)]
+        [starts.find((at) => at >= after), tableStart(text, after, end, spans, piped)]
           .filter((at) => at !== undefined)
           .sort((a, b) => a - b)[0] ?? (end === text.length ? end : undefined);
       // The window grows until it shows `CHUNK_MOST` after the code.
