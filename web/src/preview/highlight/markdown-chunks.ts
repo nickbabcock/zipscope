@@ -159,12 +159,6 @@ function quoteBase(text: string, at: number): number {
   }
 }
 
-/** The end of the spaces and tabs at `at`. */
-function blanks(text: string, at: number): number {
-  while (text[at] === " " || text[at] === "\t") at++;
-  return at;
-}
-
 /** The first `|` that is not escaped on the line of `at`, from `at`. */
 function firstPipe(text: string, at: number): number {
   for (; at < text.length && text[at] !== "\n"; at++) {
@@ -178,19 +172,24 @@ function firstPipe(text: string, at: number): number {
  * The first line from `from` to `to`, out of `code`, that starts a table
  * that no list item holds, as Lezer reads a table that interrupts a
  * paragraph: a line with a `|`, then a delimiter row with as many cells
- * from the same column. Lezer starts no table in a paragraph (of the
- * linear parse, by `paragraphOf`) whose first line has a `|`, or that a
+ * from the same column. Lezer starts no table in a paragraph (a leaf of
+ * the linear parse, by `leafOf`) whose first line has a `|`, or that a
  * table interrupted before: the rest of it is that table. A table ends the
  * list items before it, but the linear parse does not know tables and
  * reads one as more of them. `code` is in text order and does not overlap,
  * so the search is linear.
+ *
+ * This follows the rules of Lezer that plain lists and quotes meet, not
+ * all of them (link references, indents of 4 more in an item, quotes in an
+ * item): where it does not, a cut after the code takes the rest of the item
+ * out of it, which `afterCut` bounds.
  */
 function tableStart(
   text: string,
   from: number,
   to: number,
   code: readonly [number, number][],
-  paragraphOf: (at: number) => number | undefined,
+  leafOf: (at: number) => { from: number; line: number } | undefined,
 ): number | undefined {
   const piped = new Set<number>();
   let span = 0;
@@ -205,18 +204,12 @@ function tableStart(
     const row = text.slice(next, nextLine(text, next)).replace(/\n$/, "");
     // The leaf of the line: its first `|` is in the text of the leaf, not
     // in a list or quote mark.
-    const paragraph = paragraphOf(firstPipe(text, base));
-    const first = paragraph === undefined || lineStart(text, paragraph) === at;
-    // Lezer reads a table in a paragraph only on a line with less than 4
-    // more columns of indent than the paragraph has.
-    const inside =
-      paragraph === undefined ||
-      first ||
-      blanks(text, base) - base < paragraph - quoteBase(text, lineStart(text, paragraph)) + 4;
-    const table = inside && isDelimiterRow(row) && cellsOf(row.slice(base - at)) === cells;
+    const leaf = leafOf(firstPipe(text, base));
+    const first = leaf === undefined || leaf.line === at;
+    const table = isDelimiterRow(row) && cellsOf(row.slice(base - at)) === cells;
     const head = shallowText(text, at);
-    if (table && (first || !piped.has(paragraph)) && /[^\s]/.test(text[head] ?? "")) return at;
-    if (paragraph !== undefined && (first || table)) piped.add(paragraph);
+    if (table && (first || !piped.has(leaf.from)) && /[^\s]/.test(text[head] ?? "")) return at;
+    if (leaf !== undefined && (first || table)) piped.add(leaf.from);
   }
   return undefined;
 }
@@ -252,9 +245,9 @@ function chunkEnd(
     );
     // A cut in a list item can take the next chunks out of it. The cut can
     // be at the end of the window: the node before it holds it.
-    const inItem = () => {
+    const inItem = (at: number) => {
       for (
-        let node: SyntaxNode | null = tree.resolveInner(cut - start - 1, -1);
+        let node: SyntaxNode | null = tree.resolveInner(at - start - 1, -1);
         node;
         node = node.parent
       ) {
@@ -262,7 +255,7 @@ function chunkEnd(
       }
       return false;
     };
-    if (inCode === undefined) return { to: cut, cut: inItem() };
+    if (inCode === undefined) return { to: cut, cut: inItem(cut) };
     // After a cut in a block, the chunk can start out of the containers of
     // code that is in it, and read a fence that does not close for them (an
     // indent of 4): such a fence with no end, that goes on to the end of the
@@ -283,24 +276,33 @@ function chunkEnd(
       // them. Or the line after the code, when more than
       // `CHUNK_MOST` comes between.
       const spans = code.map((node): [number, number] => [start + node.from, start + node.to]);
-      // The start of the paragraph of the linear parse at a place.
-      const paragraphOf = (at: number) => {
+      // The leaf of the linear parse at a place: its start and the start
+      // of its line. Leaves do not nest, so the last one holds the places
+      // in it with no new search (which takes the depth of the tree).
+      let last: { from: number; to: number; line: number } | undefined;
+      const leafOf = (at: number) => {
+        if (last !== undefined && last.from <= at && at < last.to) return last;
         for (
           let node: SyntaxNode | null = tree.resolveInner(at - start, 1);
           node;
           node = node.parent
         ) {
-          if (LEAVES.has(node.name)) return start + node.from;
+          if (!LEAVES.has(node.name)) continue;
+          const from = start + node.from;
+          last = { from, to: start + node.to, line: lineStart(text, from) };
+          return last;
         }
         return undefined;
       };
       const next =
-        [starts.find((at) => at >= after), tableStart(text, after, end, spans, paragraphOf)]
+        [starts.find((at) => at >= after), tableStart(text, after, end, spans, leafOf)]
           .filter((at) => at !== undefined)
           .sort((a, b) => a - b)[0] ?? (end === text.length ? end : undefined);
       // The window grows until it shows `CHUNK_MOST` after the code.
       if (next === undefined && end < after + CHUNK_MOST) continue;
-      return { to: next !== undefined && next - after <= CHUNK_MOST ? next : after, cut: false };
+      // An end right after the code, in an item, is a cut like the others.
+      if (next !== undefined && next - after <= CHUNK_MOST) return { to: next, cut: false };
+      return { to: after, cut: inItem(after) };
     }
   }
 }

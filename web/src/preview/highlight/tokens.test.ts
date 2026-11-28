@@ -698,11 +698,6 @@ describe("Markdown chunks", () => {
         `${item}${code}${quote}    \`\`\`\n${quote}\n${lines}${quote}\n${quote}    \`\`\`js\n${quote}    ${tail}\n${quote}    \`\`\`\n`,
       ];
     }),
-    // A table indented 4 more than its paragraph is not one: the next is.
-    [
-      "before a table after one indented too far",
-      `- a\n  - b\n\n${fence("    ")}    \`\`\`\n\n    \`\`\`js\n    ${tail}\n    \`\`\`\n\n    prose\n        | a | b |\n        | - | - |\n| a | b |\n| - | - |\n${"| 1 | 2 |\n".repeat(2000)}`,
-    ],
     // A header with a space before it counts its cells from the line start.
     [
       "before a table with a space before its header",
@@ -799,6 +794,26 @@ describe("Markdown chunks", () => {
     const tokens = await spans(text, "markdown", { ms: 60_000 });
     // The code takes at most a chunk (about 1000 headings) after it.
     expect(tokens.filter((token) => token === " After:keyword").length).toBeGreaterThan(4500);
+  });
+
+  test("a fence that closes only in its item, after a cut after long code, does not take the rest", async () => {
+    const after = "\n# After\n\n[link](https://x.y)\n";
+    const words = "  words in the item\n\n".repeat(1000);
+    for (const text of [
+      `- a\n\n${fence("  ")}  \`\`\`\n\n  ~~~js\n  const tail = 42;\n    ~~~\n\n${words}${after}`,
+      `- a\n  - b\n\n${fence("    ")}    \`\`\`\n\n  ~~~js\n  const tail = 42;\n    ~~~\n\n${words}${after}`,
+    ]) {
+      const tokens = await spans(text, "markdown", { ms: 60_000 });
+      expect(tokens).toContain(" After:keyword");
+      expect(tokens).toContain("https://x.y:string");
+    }
+  });
+
+  test("pipe lines in a deep quote after long code take linear time", () => {
+    const text = `- a\n\n  \`\`\`js\n${"  let x = 1;\n".repeat(40_000)}  \`\`\`\n\n  ${"> ".repeat(4000)}prose\n${"a | b\n".repeat(100_000)}`;
+    const started = performance.now();
+    whole(text, chunksOf(text));
+    expect(performance.now() - started).toBeLessThan(1500);
   });
 
   test("a reference title with no end after long code does not stall the window", async () => {
