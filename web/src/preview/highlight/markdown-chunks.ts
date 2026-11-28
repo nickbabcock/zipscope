@@ -159,6 +159,12 @@ function quoteBase(text: string, at: number): number {
   }
 }
 
+/** The end of the spaces and tabs at `at`. */
+function blanks(text: string, at: number): number {
+  while (text[at] === " " || text[at] === "\t") at++;
+  return at;
+}
+
 /** The first `|` that is not escaped on the line of `at`, from `at`. */
 function firstPipe(text: string, at: number): number {
   for (; at < text.length && text[at] !== "\n"; at++) {
@@ -219,8 +225,8 @@ function chunkEnd(
   text: string,
   start: number,
   parse: StructureParse,
-  afterCut: boolean,
-): { to: number; cut: boolean } {
+  afterCut: number | undefined,
+): { to: number; cut: number | undefined } {
   const most = start + CHUNK_MOST;
   for (let size = CHUNK_MOST; ; size *= 2) {
     // A window ends at a line, so that the parser sees no part of one.
@@ -231,7 +237,7 @@ function chunkEnd(
     const { starts, code } = structureOf(tree, text, start);
     // The last start at most `CHUNK_MOST` on.
     const within = starts.filter((at) => at <= most).at(-1);
-    if (within !== undefined) return { to: within, cut: false };
+    if (within !== undefined) return { to: within, cut: undefined };
     // The first block goes past `CHUNK_MOST`: it is cut at a line, or in a
     // long line; but code that the cut is in, or that the window ends in
     // (or in the blank lines after it, which the parse does not give to the
@@ -243,31 +249,40 @@ function chunkEnd(
     const inCode = code.find(
       (node) => start + node.from < cut && (start + node.to > cut || open(node)),
     );
-    // A cut in a list item can take the next chunks out of it. The cut can
-    // be at the end of the window: the node before it holds it.
+    // A cut in list items can take the next chunks out of them: the column
+    // of the text of the outermost, after its quote marks. An item holds
+    // the cut when only blank lines (which the parse leaves out of it) and
+    // quote marks come between: from the top, the last block that starts
+    // before the cut.
     const inItem = (at: number) => {
-      for (
-        let node: SyntaxNode | null = tree.resolveInner(at - start - 1, -1);
-        node;
-        node = node.parent
-      ) {
-        if (node.name === "ListItem") return true;
+      for (let node: SyntaxNode | null = tree.topNode; node !== null;) {
+        let child: SyntaxNode | null = node.lastChild;
+        while (child !== null && start + child.from >= at) child = child.prevSibling;
+        if (child === null || !CONTAINERS.has(child.name)) return undefined;
+        if (child.name === "ListItem" && /^[\s>]*$/.test(text.slice(start + child.to, at))) {
+          const mark = start + (child.getChild("ListMark")?.to ?? child.from);
+          return mark + 1 - quoteBase(text, lineStart(text, mark));
+        }
+        node = child;
       }
-      return false;
+      return undefined;
     };
     if (inCode === undefined) return { to: cut, cut: inItem(cut) };
     // After a cut in a block, the chunk can start out of the containers of
     // code that is in it, and read a fence that does not close for them (an
-    // indent of 4): such a fence with no end, that goes on to the end of the
-    // text, is cut as other text, so the rest of the text is not code.
-    const unclosed = inCode.name === "FencedCode" && inCode.getChildren("CodeMark").length < 2;
+    // indent of 4), or HTML that a blank line in a quote does not end: such
+    // code, that goes on to the end of the text, is cut as other text, so
+    // the rest of the text is not code.
+    const unclosed =
+      inCode.name === "HTMLBlock" ||
+      (inCode.name === "FencedCode" && inCode.getChildren("CodeMark").length < 2);
     if (
-      afterCut &&
+      afterCut !== undefined &&
       unclosed &&
       end === text.length &&
-      /^\s*$/.test(text.slice(start + inCode.to))
+      /^[\s>]*$/.test(text.slice(start + inCode.to))
     ) {
-      return { to: cut, cut: true };
+      return { to: cut, cut: inItem(cut) ?? afterCut };
     }
     const after = nextLine(text, start + inCode.to);
     if (!open(inCode)) {
@@ -301,7 +316,7 @@ function chunkEnd(
       // The window grows until it shows `CHUNK_MOST` after the code.
       if (next === undefined && end < after + CHUNK_MOST) continue;
       // An end right after the code, in an item, is a cut like the others.
-      if (next !== undefined && next - after <= CHUNK_MOST) return { to: next, cut: false };
+      if (next !== undefined && next - after <= CHUNK_MOST) return { to: next, cut: undefined };
       return { to: after, cut: inItem(after) };
     }
   }
@@ -312,10 +327,10 @@ function chunkEnd(
  * other.
  */
 export function* markdownChunks(text: string, parse: StructureParse): Generator<[number, number]> {
-  /** True after a cut in a block, until a chunk starts at the first
-   *  column: until then, the chunks can be out of the list items that the
-   *  cut was in. */
-  let afterCut = false;
+  /** After a cut in a list item, the column of its text, while the chunks
+   *  start at that column or more: they can be out of the item, which the
+   *  parse of each does not see. */
+  let afterCut: number | undefined;
   for (let start = 0; start < text.length;) {
     let to: number;
     if (text.length - start <= CHUNK_MOST) to = text.length;
@@ -327,7 +342,10 @@ export function* markdownChunks(text: string, parse: StructureParse): Generator<
     } else {
       const end = chunkEnd(text, start, parse, afterCut);
       to = end.to;
-      afterCut = end.cut || (afterCut && /^[ \t]/.test(text[to] ?? ""));
+      const base = quoteBase(text, to);
+      afterCut =
+        end.cut ??
+        (afterCut !== undefined && blanks(text, base) - base >= afterCut ? afterCut : undefined);
     }
     yield [start, to];
     start = to;

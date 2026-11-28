@@ -809,6 +809,22 @@ describe("Markdown chunks", () => {
     }
   });
 
+  test("a cut after long code in an item ends with the item", async () => {
+    // The next item and its fence (cut by the first read) are out of it.
+    const words = "  words in the item\n\n".repeat(1000);
+    const text = `- a\n\n${fence("  ")}  \`\`\`\n\n${words} - b\n\n   ~~~py\n${"   x = 1  # c\n".repeat(4000)}`;
+    const tokens = await spans(text, "markdown", { ms: 60_000 });
+    expect(tokens.filter((token) => token === "# c:comment").length).toBe(4000);
+  });
+
+  test("HTML in a quoted item, after a cut in the item, does not take the rest of the quote", async () => {
+    const lines = `- a\n\n${"  words in the item\n\n".repeat(1000)}  <details>\n  <summary>s</summary>\n  </details>\n\n# After\n\n[l](https://x.y)\n${"more *em* `c`\n\n".repeat(3000)}`;
+    const text = lines.replace(/^/gm, "> ");
+    const tokens = await spans(text, "markdown", { ms: 60_000 });
+    // It takes at most a chunk (about 1000 lines) after it.
+    expect(tokens.filter((token) => token === "`:meta").length).toBeGreaterThan(4000);
+  });
+
   test("pipe lines in a deep quote after long code take linear time", () => {
     const text = `- a\n\n  \`\`\`js\n${"  let x = 1;\n".repeat(40_000)}  \`\`\`\n\n  ${"> ".repeat(4000)}prose\n${"a | b\n".repeat(100_000)}`;
     const started = performance.now();
