@@ -681,6 +681,9 @@ describe("Markdown chunks", () => {
       // count from the column of the line before them.
       ["    Pipe it with `a | b`:\n| a | b |\n| - | - |\n", ""],
       [">     prose\n| a | b |\n> | - |-\n", "> "],
+      [">     prose\n a | b\n> | - |-\n", "> "],
+      // The rows after a table in the item are more of it.
+      ["    Results:\n    | x | y |\n    | - | - |\n| 1 | 2 |\n| - | - |\n", ""],
     ].map(([lines, quote], index): [string, string] => {
       const item = `${quote}- a\n${quote}  - b\n${quote}\n`;
       const code = fence(`${quote}    `);
@@ -689,6 +692,11 @@ describe("Markdown chunks", () => {
         `${item}${code}${quote}    \`\`\`\n${quote}\n${lines}${quote}\n${quote}    \`\`\`js\n${quote}    ${tail}\n${quote}    \`\`\`\n`,
       ];
     }),
+    // A header with a space before it counts its cells from the line start.
+    [
+      "before a table with a space before its header",
+      `- a\n  - b\n\n${fence("    ")}    \`\`\`\n\n    \`\`\`js\n    ${tail}\n    \`\`\`\n\n    prose\n a | b\n-|-\n${"| 1 | 2 |\n".repeat(2000)}`,
+    ],
     // Lezer reads a row with its carriage return: it is not a delimiter
     // row with a `|` at its end.
     [
