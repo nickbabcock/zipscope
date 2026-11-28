@@ -99,7 +99,12 @@ function structureOf(tree: Tree, text: string, start: number) {
 export type StructureParse = (from: number, to: number, long: boolean) => Tree;
 
 /** Where the chunk that starts at `start` ends. */
-function chunkEnd(text: string, start: number, parse: StructureParse): number {
+function chunkEnd(
+  text: string,
+  start: number,
+  parse: StructureParse,
+  afterCut: boolean,
+): { to: number; cut: boolean } {
   const most = start + CHUNK_MOST;
   for (let size = CHUNK_MOST; ; size *= 2) {
     // A window ends at a line, so that the parser sees no part of one.
@@ -109,7 +114,7 @@ function chunkEnd(text: string, start: number, parse: StructureParse): number {
     const { starts, code } = structureOf(parse(start, end, size > CHUNK_MOST), text, start);
     // The last start at most `CHUNK_MOST` on.
     const within = starts.filter((at) => at <= most).at(-1);
-    if (within !== undefined) return within;
+    if (within !== undefined) return { to: within, cut: false };
     // The first block goes past `CHUNK_MOST`: it is cut at a line, or in a
     // long line; but code that the cut is in, or that the window ends in
     // (or in the blank lines after it, which the parse does not give to the
@@ -121,7 +126,14 @@ function chunkEnd(text: string, start: number, parse: StructureParse): number {
     const long = code.find(
       (node) => start + node.from < cut && (start + node.to > cut || open(node)),
     );
-    if (long === undefined) return cut;
+    if (long === undefined) return { to: cut, cut: true };
+    // After a cut in a block, the chunk can start out of the containers of
+    // code that is in it, and read a fence that does not close for them (an
+    // indent of 4): such code that goes on to the end of the text is cut as
+    // other text, so the rest of the text is not code.
+    if (afterCut && end === text.length && /^\s*$/.test(text.slice(start + long.to))) {
+      return { to: cut, cut: true };
+    }
     const after = nextLine(text, start + long.to);
     if (!open(long)) {
       // The next start after the code (or the end of the text), so the text
@@ -130,7 +142,7 @@ function chunkEnd(text: string, start: number, parse: StructureParse): number {
       const next = starts.find((at) => at >= after) ?? (end === text.length ? end : undefined);
       // The window grows until it shows `CHUNK_MOST` after the code.
       if (next === undefined && end < after + CHUNK_MOST) continue;
-      return next !== undefined && next - after <= CHUNK_MOST ? next : after;
+      return { to: next !== undefined && next - after <= CHUNK_MOST ? next : after, cut: false };
     }
   }
 }
@@ -140,6 +152,10 @@ function chunkEnd(text: string, start: number, parse: StructureParse): number {
  * other.
  */
 export function* markdownChunks(text: string, parse: StructureParse): Generator<[number, number]> {
+  /** True after a cut in a block, until a chunk starts at the first
+   *  column: until then, the chunks can be out of the list items that the
+   *  cut was in. */
+  let afterCut = false;
   for (let start = 0; start < text.length;) {
     let to: number;
     if (text.length - start <= CHUNK_MOST) to = text.length;
@@ -147,7 +163,12 @@ export function* markdownChunks(text: string, parse: StructureParse): Generator<
     // too long: it is cut again, with no parse of the rest of the line.
     else if (start > 0 && text[start - 1] !== "\n" && nextLine(text, start) - start > CHUNK_MOST) {
       to = cutAt(text, start + CHUNK_MOST);
-    } else to = chunkEnd(text, start, parse);
+      afterCut = true;
+    } else {
+      const end = chunkEnd(text, start, parse, afterCut);
+      to = end.to;
+      afterCut = end.cut || (afterCut && /^[ \t]/.test(text[to] ?? ""));
+    }
     yield [start, to];
     start = to;
   }

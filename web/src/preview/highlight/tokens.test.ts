@@ -668,6 +668,26 @@ describe("Markdown chunks", () => {
     expect(result!.covered).toBe(text.length);
   });
 
+  test("code that a cut takes out of its list item does not take the rest", async () => {
+    // A list item of more than a chunk of prose is cut in it; the next chunk
+    // reads its fence out of the item, where the closing fence (an indent
+    // of 4) does not close it.
+    const prose = "  some words in a long list item\n".repeat(700);
+    const text = `- item\n${prose}\n  \`\`\`js\n  let a = 1;\n    \`\`\`\n\n${"# After\n\nwords\n\n".repeat(6000)}`;
+    const tokens = await spans(text, "markdown", { ms: 60_000 });
+    // The code takes at most a chunk (about 1000 headings) after it.
+    expect(tokens.filter((token) => token === " After:keyword").length).toBeGreaterThan(4500);
+  });
+
+  test("a long line after long code does not slow the window that grows over it", async () => {
+    const text = `- a\n\n  \`\`\`js\n${"  let x = 1;\n".repeat(1500)}  \`\`\`\n\n  words\n  |\n  ${" ".repeat(96 * 1024)}x\n`;
+    const started = performance.now();
+    const result = await syntaxTokens(text, "markdown", { chars: text.length });
+    // The time is the defect here, with a large margin.
+    expect(performance.now() - started).toBeLessThan(10_000);
+    expect(result!.covered).toBe(text.length);
+  });
+
   test("a chunk does not start at a nested list item", async () => {
     const intro = `${"word ".repeat(3218)}\n\n`;
     const section = `- parent\n${"  - a nested item with words\n".repeat(16)}\n  # Details\n\n    \`\`\`js\n    const tail = 42;\n    \`\`\`\n`;

@@ -21,10 +21,12 @@ const INLINE = [
 
 export function markdownParser(mode: MarkdownMode): Parser {
   if (mode === "minimal") return parser.configure([Table, TaskList, { remove: INLINE }]);
-  // The structure: also no link references, whose titles take time in
-  // n * n when they do not end.
+  // The structure, for a window that grows over long code: also no link
+  // references, whose titles take time in n * n when they do not end, and
+  // no tables, whose test of a delimiter row takes time in n * n on a long
+  // line. A table starts where its paragraph would.
   if (mode === "structure") {
-    return parser.configure([Table, TaskList, { remove: [...INLINE, "LinkReference"] }]);
+    return parser.configure([TaskList, { remove: [...INLINE, "LinkReference"] }]);
   }
   return parser.configure([Table, TaskList, Strikethrough]);
 }
