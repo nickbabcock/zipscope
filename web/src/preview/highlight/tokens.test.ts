@@ -556,6 +556,44 @@ describe("Markdown chunks", () => {
     expect(await spans(script, "markdown", { ms: 60_000 })).toContain("const:keyword");
   });
 
+  test("a window ends at a line, so the parser sees no part of one", () => {
+    const text = `${"A paragraph with #tag and `code`.\n".repeat(3000)}`;
+    let windows = 0;
+    const chunks = [
+      ...markdownChunks(text, (from, to) => {
+        windows++;
+        expect(text[to - 1]).toBe("\n");
+        return parser.parse(text.slice(from, to));
+      }),
+    ];
+    whole(text, chunks);
+    expect(windows).toBeGreaterThan(3);
+  });
+
+  test("code in containers keeps its colors: tabs, CRLF, nested marks, indented quotes", async () => {
+    const tail = "const tail = 42;";
+    const cases = [
+      // A quote in a list item, with tabs.
+      `-\t> \`\`\`js\n${"\t> let x = 1;\n".repeat(1500)}\t> ${tail}\n\t> \`\`\`\n`,
+      // CRLF, with a blank line in the code.
+      `- a\r\n- b\r\n\r\n  \`\`\`js\r\n${"  let x = 1;\r\n\r\n".repeat(1000)}  ${tail}\r\n  \`\`\`\r\n`,
+      // Two marks on one line.
+      `- - \`\`\`js\n${"    let x = 1;\n".repeat(1500)}    ${tail}\n    \`\`\`\n`,
+      // A quote that goes on with more indent.
+      `> \`\`\`js\n${"    > let x = 1;\n".repeat(1200)}    > ${tail}\n> \`\`\`\n`,
+    ];
+    for (const text of cases) {
+      expect(await spans(text, "markdown", { ms: 60_000 }), text.slice(0, 12)).toContain(
+        "const:keyword",
+      );
+    }
+  });
+
+  test("raw HTML in a quote goes on over a line with only the quote mark", async () => {
+    const text = `> <div>\n${"> raw text\n".repeat(2000)}>\n> # inside raw HTML\n> </div>\n`;
+    expect(await spans(text, "markdown", { ms: 60_000 })).not.toContain(" inside raw HTML:keyword");
+  });
+
   test("a fence that its list item or quote ends does not go on", () => {
     const after = `# Real heading\n\n${"word ".repeat(4000)}\n`;
     for (const text of [
