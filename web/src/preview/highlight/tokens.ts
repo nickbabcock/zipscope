@@ -458,8 +458,8 @@ export async function syntaxTokens(
             const before = commentsIn(spans, tokens);
             colors(inner.tree, 0, tokens, { joined }, before);
             before(partEnd);
-            gap = Infinity;
             if (partEnd < partTo) throw new Stop(partEnd);
+            gap = Infinity;
           }
         };
         tokens.deadline = colorTime.deadline();

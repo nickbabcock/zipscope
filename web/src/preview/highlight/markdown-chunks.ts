@@ -106,9 +106,45 @@ function shallowText(text: string, at: number): number {
   }
 }
 
+/** The cells of a row of a table, as Lezer counts them, or undefined with
+ *  no `|` that is not escaped. */
+function cellsOf(row: string): number | undefined {
+  let cells = 0;
+  let pipe = false;
+  let open = false;
+  for (let at = 0; at < row.length; at++) {
+    const char = row[at]!;
+    if (char === "|") {
+      if (pipe || open) cells++;
+      pipe = true;
+      open = false;
+    } else if (char !== " " && char !== "\t") {
+      open = true;
+      if (char === "\\") at++;
+    }
+  }
+  if (!pipe) return undefined;
+  return open ? cells + 1 : cells;
+}
+
+/** True for a delimiter row of a table (`| - | :-: |`), as Lezer reads it:
+ *  cells of dashes with a colon at either end, each but the last ended by a
+ *  `|`. Lezer's regular expression for it takes time in n * n. */
+function isDelimiterRow(row: string): boolean {
+  const pieces = row.replace(/^[ \t>]*\|?/, "").split("|");
+  const cell = /^[ \t]*:?-+:?[ \t]*$/;
+  const last = pieces.pop()!;
+  return (
+    pieces.length > 0 &&
+    pieces.every((piece) => cell.test(piece)) &&
+    (last === "" || cell.test(last))
+  );
+}
+
 /**
  * The first line from `from` to `to`, out of `code`, that starts a table
- * that no list item holds: a line with a `|`, then a delimiter row. A table
+ * that no list item holds: a line with a `|`, then a delimiter row with as
+ * many cells, as Lezer reads a table that interrupts a paragraph. A table
  * ends the list items before it, but the linear parse does not know tables
  * and reads one as more of them. `code` is in text order and does not
  * overlap, so the search is linear.
@@ -126,10 +162,10 @@ function tableStart(
     while (span < code.length && code[span]![1] <= at) span++;
     if (span < code.length && code[span]![0] <= at) continue;
     const next = nextLine(text, at);
-    const row = text.slice(shallowText(text, next), nextLine(text, next));
-    if (text.slice(head, next).includes("|") && row.includes("-") && /^[|: \t\r\n-]*$/.test(row)) {
-      return at;
-    }
+    const header = text.slice(head, next).replace(/\r?\n$/, "");
+    const row = text.slice(shallowText(text, next), nextLine(text, next)).replace(/\r?\n$/, "");
+    const cells = cellsOf(header);
+    if (cells !== undefined && isDelimiterRow(row) && cellsOf(row) === cells) return at;
   }
   return undefined;
 }

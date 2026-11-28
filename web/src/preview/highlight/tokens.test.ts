@@ -448,6 +448,17 @@ describe("order in quotes", () => {
     ]);
   });
 
+  test("a stop in a quoted part leaves no plain quote mark before it", async () => {
+    const text = `> <script>f(\n${"> a,\n".repeat(100_000)}> 0); const tail = 999;</script>\n\n# After\n`;
+    const result = await syntaxTokens(text, "markdown", { chars: text.length, colorMs: 30 });
+    expect(result!.covered).toBeLessThan(text.length);
+    const starts = new Set<number>();
+    for (let at = 0; at < result!.tokens.length; at += 3) starts.add(result!.tokens[at]!);
+    for (let at = 0; at < result!.covered; at = text.indexOf("\n", at) + 1) {
+      expect(starts.has(at)).toBe(true);
+    }
+  });
+
   test("a nested parse that starts after the stop is stopped too", async () => {
     // The outer parse can read past a long script before the deadline: the
     // stop is then after the script, and its parse would run to its end.
@@ -660,6 +671,20 @@ describe("Markdown chunks", () => {
       `before a table after the list (${index})`,
       `- a\n  - b\n\n    \`\`\`js\n${body.replace(/^/gm, "    ")}    \`\`\`\n\n    \`\`\`js\n    ${tail}\n    \`\`\`\n\n    prose\n| a | b |\n| - | - |\n${"| 1 | 2 |\n".repeat(2000)}`,
     ]) as [string, string][]),
+    // A pipe line that is not a table, as its row is not a delimiter row
+    // or has more cells, is more of the paragraph in the item.
+    ...[
+      [">     prose\n> | a | b |\n> |---|\n", "> "],
+      ["    prose\n | a | b |\n | - - |\n", ""],
+      ["    prose\n| a | b |\n| - | - | - |\n", ""],
+    ].map(([lines, quote], index): [string, string] => {
+      const item = `${quote}- a\n${quote}  - b\n${quote}\n`;
+      const code = fence(`${quote}    `);
+      return [
+        `before a pipe line in the item (${index})`,
+        `${item}${code}${quote}    \`\`\`\n${quote}\n${lines}${quote}\n${quote}    \`\`\`js\n${quote}    ${tail}\n${quote}    \`\`\`\n`,
+      ];
+    }),
     // Also in a quote, and with an indent that no item holds.
     [
       "before a table after a list in a quote",
