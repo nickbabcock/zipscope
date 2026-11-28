@@ -401,6 +401,52 @@ describe("order and limits", () => {
   });
 });
 
+describe("order in quotes", () => {
+  test("a quoted code block gives its tokens in text order, with the quote marks", async () => {
+    const text = `> \`\`\`js\n${"> const a = 1;\n".repeat(6000)}> \`\`\`\n`;
+    const result = await syntaxTokens(text, "markdown", { ms: 60_000 });
+    const tokens = result!.tokens;
+    for (let at = 3; at < tokens.length; at += 3) {
+      expect(tokens[at]!).toBeGreaterThanOrEqual(tokens[at - 2]!);
+    }
+    // The quote mark and the fence, then a quote mark, `const` and `1` on
+    // each line, then the closing quote mark and fence.
+    expect(tokens.length / 3).toBe(1 + 2 + 6000 * 3 + 2);
+  });
+
+  test("the token limit in a quoted code block keeps no gap before the stop", async () => {
+    const text = "> ```js\n> const a = 1;\n> const b = 2;\n> ```\n";
+    const result = await syntaxTokens(text, "markdown", { tokens: 7 });
+    // The stop is in the second line of code: the colors end at the end of
+    // the first line, before the quote mark that did not come.
+    expect(result!.covered).toBe(text.indexOf("> const b"));
+    const tokens = await spans(text, "markdown", { tokens: 7 });
+    expect(tokens).toEqual([
+      ">:meta",
+      "```:meta",
+      "js:name",
+      ">:meta",
+      "const:keyword",
+      "1:literal",
+    ]);
+  });
+
+  test("a stop in the outer HTML parse keeps the colors before it", async () => {
+    // While the outer grammar of a mixed parse runs, its position says 0.
+    // 2 MiB of HTML takes far more than 5 ms to parse, so the deadline is
+    // in the outer grammar: the colors before it stay.
+    const big = `${'<div class="x">hello</div>\n'.repeat(80_000)}<script>let a = 1;</script>\n`;
+    const alone = await syntaxTokens(big, "html", { ms: 5, chars: big.length });
+    expect(alone!.covered).toBeGreaterThan(0);
+    expect(alone!.covered).toBeLessThan(big.length);
+    expect(alone!.tokens.length).toBeGreaterThan(0);
+    const html = `${'<div class="x">hello</div>\n'.repeat(2500)}<script>let a = 1;</script>\n`;
+    const markdown = `# Title\n\n${html}`;
+    const result = await syntaxTokens(markdown, "markdown", { ms: 60_000, colorMs: 0 });
+    expect(Array.from(result!.tokens.slice(0, 6))).toEqual([0, 1, 5, 1, 7, 1]);
+  });
+});
+
 describe("Markdown links", () => {
   test("a paragraph with many brackets gets no links, so its parse is not slow", async () => {
     // One paragraph of 60 000 links: minutes with the links of Markdown.
@@ -417,10 +463,20 @@ describe("Markdown links", () => {
     const list = "- [x](https://x.y)\n".repeat(PARAGRAPH_BRACKETS + 10);
     expect(paragraphBrackets(list)).toBe(1);
     expect(paragraphBrackets("> [a] [b]\n> [c]\n\n[d]")).toBe(3);
+    // Lines of `|` with no delimiter row are one paragraph.
+    expect(paragraphBrackets("| [a]\n".repeat(2000))).toBe(2000);
+    // The brackets of fenced code do not count, also in a longer fence.
+    expect(paragraphBrackets(`[x](y)\n\n\`\`\`json\n${"[".repeat(1005)}\n\`\`\`\n`)).toBe(1);
+    expect(paragraphBrackets("````\n```\n[[[\n````\n[a]")).toBe(1);
     const tokens = await spans(list, "markdown");
     expect(tokens.filter((token) => token === "https://x.y:string")).toHaveLength(
       PARAGRAPH_BRACKETS + 10,
     );
+  });
+
+  test("a JSON sample with many brackets leaves the links of the text", async () => {
+    const text = `[Docs](guide.md)\n\n\`\`\`json\n${"[".repeat(1005)}${"]".repeat(1005)}\n\`\`\`\n`;
+    expect(await spans(text, "markdown")).toContain("guide.md:string");
   });
 
   test("the minimal parse has headings, quotes, lists and code blocks, but no inline syntax", async () => {

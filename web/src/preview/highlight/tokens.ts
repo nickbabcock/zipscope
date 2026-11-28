@@ -8,7 +8,7 @@
 // mounted in the Markdown tree would do the same work, but the colors of a
 // mounted tree revisit it for each of its ranges (each line of a quote):
 // time in n * n in @lezer/highlight.
-import type { Parser, SyntaxNode, Tree } from "@lezer/common";
+import type { Parser, PartialParse, SyntaxNode, Tree } from "@lezer/common";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { fenceLanguage } from "./languages";
 import type { LanguageId } from "./languages";
@@ -72,14 +72,32 @@ class TokenList {
     this.count++;
   }
 
-  /** The tokens that start before `end`, cut there. They came in order. */
+  /** The tokens that start before `end`, cut there, in text order. They
+   *  came in text order but for the quote marks between the lines of a
+   *  part of Markdown, which come after the tokens of the part. */
   upTo(end: number): Uint32Array {
-    let count = 0;
-    while (count < this.count && this.out[3 * count]! < end) count++;
-    const result = this.out.slice(0, 3 * count);
-    for (let at = 1; at < result.length; at += 3) result[at] = Math.min(result[at]!, end);
+    const order = Array.from({ length: this.count }, (_, index) => index)
+      .filter((index) => this.out[3 * index]! < end)
+      .sort((a, b) => this.out[3 * a]! - this.out[3 * b]!);
+    const result = new Uint32Array(3 * order.length);
+    order.forEach((index, at) => {
+      result[3 * at] = this.out[3 * index]!;
+      result[3 * at + 1] = Math.min(this.out[3 * index + 1]!, end);
+      result[3 * at + 2] = this.out[3 * index + 2]!;
+    });
     return result;
   }
+}
+
+/**
+ * Where a parse is. A mixed parse (HTML with its scripts) says 0 while the
+ * parse of its outer grammar runs, in @lezer/common 1.5.7: then the
+ * position of that parse is the one to stop at, not 0, which would drop
+ * the whole tree.
+ */
+function progress(parse: PartialParse): number {
+  const base = (parse as { baseParse?: PartialParse | null }).baseParse;
+  return parse.parsedPos === 0 && base ? base.parsedPos : parse.parsedPos;
 }
 
 /**
@@ -99,7 +117,7 @@ function parseUntil(
   let stopped: number | undefined;
   while (tree === null) {
     if (stopped === undefined && performance.now() > deadline) {
-      stopped = parse.parsedPos;
+      stopped = Math.max(progress(parse), ranges?.[0]?.from ?? 0);
       parse.stopAt(stopped);
     }
     tree = parse.advance();
@@ -256,6 +274,8 @@ export async function syntaxTokens(
     return undefined;
   }
   let covered = prefix.length;
+  /** Where the tokens that a stop leaves out can start before the stop. */
+  let gap = Infinity;
   /** Takes the comments that the last parse found. */
   const taken = () => comments.splice(0, comments.length);
   try {
@@ -289,11 +309,17 @@ export async function syntaxTokens(
           const to = part.ranges.at(-1)!.to;
           if (from >= covered) throw new Stop(covered);
           const inner = parseUntil(part.parser, prefix, part.ranges, tokens.deadline);
-          const before = commentsIn(taken(), tokens);
-          colors(inner.tree, from, tokens, { inside: part.ranges }, before);
           // A part that the deadline cut ends the colors there.
           const end = Math.min(inner.stopped ?? Infinity, from + inner.tree.length, to);
+          if (end < to) covered = Math.min(covered, end);
+          // The quote marks between the lines of the part come after its
+          // tokens: a stop in the part leaves them out from the end of its
+          // first line on.
+          gap = part.ranges.length > 1 ? part.ranges[0]!.to : Infinity;
+          const before = commentsIn(taken(), tokens);
+          colors(inner.tree, from, tokens, { inside: part.ranges }, before);
           before(end);
+          gap = Infinity;
           if (end < to) throw new Stop(end);
         }
       };
@@ -303,7 +329,7 @@ export async function syntaxTokens(
     }
   } catch (error) {
     if (!(error instanceof Stop)) return undefined;
-    covered = Math.min(covered, error.at);
+    covered = Math.min(covered, error.at, gap);
   }
   return { tokens: tokens.upTo(covered), covered };
 }

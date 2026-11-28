@@ -174,6 +174,8 @@ function splitWords(line: string): string[] {
     } else if (char === "\\" && at + 1 < line.length) {
       const next = line[++at]!;
       if (quote === "'" && next !== "\\" && next !== "'") word = `${word ?? ""}\\${next}`;
+      // `\c` ends the string.
+      else if (next === "c" && quote === undefined) break;
       else if (next === "_" && quote === undefined) end();
       else if (next === "_") word = `${word ?? ""} `;
       else word = (word ?? "") + (Object.hasOwn(ESCAPES, next) ? ESCAPES[next]! : next);
@@ -188,15 +190,19 @@ function splitWords(line: string): string[] {
 /** The command of the words after env: the first word that is not an
  *  option, an argument of an option or a variable (`NAME=value`). `-S`
  *  splits its string into words, also when the string is in the same word
- *  (`-Spython3`). */
+ *  (`-Spython3`), and so does `--split-string`. */
 function envCommand(words: string[]): string | undefined {
   const queue = [...words];
   while (queue.length > 0) {
     const word = queue.shift()!;
     if (word.startsWith("-") && !word.startsWith("--")) {
       const split = /^-[^uCP]*?S(.+)$/.exec(word);
-      if (split !== null) queue.unshift(split[1]!);
+      if (split !== null) queue.unshift(...splitWords(split[1]!));
       else if (takesNext(word)) queue.shift();
+    } else if (word.startsWith("--split-string=")) {
+      queue.unshift(...splitWords(word.slice("--split-string=".length)));
+    } else if (word === "--split-string") {
+      queue.unshift(...splitWords(queue.shift() ?? ""));
     } else if (word.startsWith("--")) {
       if (takesNext(word)) queue.shift();
     } else if (!word.includes("=")) {
