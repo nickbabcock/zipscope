@@ -526,12 +526,10 @@ describe("Markdown chunks", () => {
   const parser = markdownParser("blocks");
   const outline = markdownParser("outline");
   const chunksOf = (text: string) => [
-    ...markdownChunks(text, (from, to, long) =>
-      (long ? outline : parser).parse(text.slice(from, to)),
-    ),
+    ...markdownChunks(text, (source, long) => (long ? outline : parser).parse(source)),
   ];
   /** The chunks follow each other over all of the text. */
-  const whole = (text: string, chunks: [number, number][]) => {
+  const whole = (text: string, chunks: readonly (readonly [number, number, ...unknown[]])[]) => {
     expect(chunks[0]![0]).toBe(0);
     expect(chunks.at(-1)![1]).toBe(text.length);
     for (let index = 1; index < chunks.length; index++) {
@@ -598,10 +596,10 @@ describe("Markdown chunks", () => {
     const text = `${"A paragraph with #tag and `code`.\n".repeat(3000)}`;
     let windows = 0;
     const chunks = [
-      ...markdownChunks(text, (from, to) => {
+      ...markdownChunks(text, (source) => {
         windows++;
-        expect(text[to - 1]).toBe("\n");
-        return parser.parse(text.slice(from, to));
+        expect(source.at(-1)).toBe("\n");
+        return parser.parse(source);
       }),
     ];
     whole(text, chunks);
@@ -752,13 +750,13 @@ describe("Markdown chunks", () => {
     }
   });
 
-  test("a chunk starts at a list item, not at another block of one", () => {
+  test("a chunk in a list item parses in it", async () => {
     const item = "- item\n\n  # Details\n\n    ```js\n    let a = 1;\n    ```\n\n";
     const text = item.repeat(1000);
-    const chunks = chunksOf(text);
-    whole(text, chunks);
-    expect(chunks.length).toBeGreaterThan(1);
-    for (const [from] of chunks.slice(1)) expect(text.slice(from, from + 2)).toBe("- ");
+    expect(chunksOf(text).length).toBeGreaterThan(1);
+    const tokens = await spans(text, "markdown", { ms: 60_000 });
+    expect(tokens.filter((token) => token === " Details:keyword").length).toBe(1000);
+    expect(tokens.filter((token) => token === "let:keyword").length).toBe(1000);
   });
 
   test("code that ends at the limit is not cut at its closing fence", async () => {
@@ -785,18 +783,17 @@ describe("Markdown chunks", () => {
     expect(result!.covered).toBe(text.length);
   });
 
-  test("code that a cut takes out of its list item does not take the rest", async () => {
-    // A list item of more than a chunk of prose is cut in it; the next chunk
-    // reads its fence out of the item, where the closing fence (an indent
-    // of 4) does not close it.
+  test("a fence after a cut in its list item closes in the item", async () => {
+    // A list item of more than a chunk of prose is cut in it: the next
+    // chunk parses in the item, where the closing fence (an indent of 4)
+    // closes it.
     const prose = "  some words in a long list item\n".repeat(700);
     const text = `- item\n${prose}\n  \`\`\`js\n  let a = 1;\n    \`\`\`\n\n${"# After\n\nwords\n\n".repeat(6000)}`;
     const tokens = await spans(text, "markdown", { ms: 60_000 });
-    // The code takes at most a chunk (about 1000 headings) after it.
-    expect(tokens.filter((token) => token === " After:keyword").length).toBeGreaterThan(4500);
+    expect(tokens.filter((token) => token === " After:keyword").length).toBe(6000);
   });
 
-  test("a fence that closes only in its item, after a cut after long code, does not take the rest", async () => {
+  test("a fence that closes only in its item, after long code in the item, closes", async () => {
     const after = "\n# After\n\n[link](https://x.y)\n";
     const words = "  words in the item\n\n".repeat(1000);
     for (const text of [
@@ -809,7 +806,7 @@ describe("Markdown chunks", () => {
     }
   });
 
-  test("a cut after long code in an item ends with the item", async () => {
+  test("a chunk after long code in an item ends its context with the item", async () => {
     // The next item and its fence (cut by the first read) are out of it.
     const words = "  words in the item\n\n".repeat(1000);
     const text = `- a\n\n${fence("  ")}  \`\`\`\n\n${words} - b\n\n   ~~~py\n${"   x = 1  # c\n".repeat(4000)}`;
@@ -817,12 +814,38 @@ describe("Markdown chunks", () => {
     expect(tokens.filter((token) => token === "# c:comment").length).toBe(4000);
   });
 
-  test("HTML in a quoted item, after a cut in the item, does not take the rest of the quote", async () => {
+  test("HTML in a quoted item, after a cut in the item, ends in the item", async () => {
     const lines = `- a\n\n${"  words in the item\n\n".repeat(1000)}  <details>\n  <summary>s</summary>\n  </details>\n\n# After\n\n[l](https://x.y)\n${"more *em* `c`\n\n".repeat(3000)}`;
     const text = lines.replace(/^/gm, "> ");
     const tokens = await spans(text, "markdown", { ms: 60_000 });
-    // It takes at most a chunk (about 1000 lines) after it.
-    expect(tokens.filter((token) => token === "`:meta").length).toBeGreaterThan(4000);
+    expect(tokens).toContain(" After:keyword");
+    expect(tokens.filter((token) => token === "`:meta").length).toBe(6000);
+  });
+
+  test("text after a chunk in an item keeps its colors past the item", async () => {
+    const words = "  words in the item\n\n".repeat(1000);
+    // A quote in the item before a fence that closes only in the item.
+    const quoted = `- a\n\n${words}${"  more words\n\n".repeat(700)}${"  > quoted in the item\n".repeat(200)}\n  \`\`\`js\n${"  let x = 1;\n".repeat(1500)}    \`\`\`\n\n# After\n\n[l](https://x.y)\n`;
+    expect(await spans(quoted, "markdown", { ms: 60_000 })).toContain(" After:keyword");
+    // A script after the item, open at the end of a first read.
+    const script = `- a\n\n${words}# Heading\n\n${"top words\n\n".repeat(600)}  <script>\n${"  let y = 2; // c\n".repeat(3000)}`;
+    const tokens = await spans(script, "markdown", { ms: 60_000 });
+    expect(tokens.filter((token) => token === "// c:comment").length).toBe(3000);
+    // Bare fences after HTML in a quoted item.
+    const sections = Array.from(
+      { length: 200 },
+      (_, index) =>
+        `## Section ${index}\n\nSome *em* text and \`code\` and [a link](https://x.y).\n\n\`\`\`\n${"$ make build # c\n".repeat(30)}\`\`\`\n\n`,
+    ).join("");
+    const html =
+      `- a\n\n${words}  <details>\n  <summary>s</summary>\n  </details>\n\n# After\n\n${sections}`.replace(
+        /^/gm,
+        "> ",
+      );
+    const links = (await spans(html, "markdown", { ms: 60_000 })).filter(
+      (token) => token === "https://x.y:string",
+    );
+    expect(links.length).toBe(200);
   });
 
   test("pipe lines in a deep quote after long code take linear time", () => {
@@ -850,16 +873,16 @@ describe("Markdown chunks", () => {
     expect(result!.covered).toBe(text.length);
   });
 
-  test("a chunk does not start at a nested list item", async () => {
+  test("a chunk that starts at a nested list item parses in its parent", async () => {
     const intro = `${"word ".repeat(3218)}\n\n`;
     const section = `- parent\n${"  - a nested item with words\n".repeat(16)}\n  # Details\n\n    \`\`\`js\n    const tail = 42;\n    \`\`\`\n`;
     const text = intro + section;
     const tokens = await spans(text, "markdown", { ms: 60_000 });
     expect(tokens).toContain("const:keyword");
     const many = `${intro}${section.repeat(40)}`;
-    const chunks = chunksOf(many);
-    expect(chunks.length).toBeGreaterThan(1);
-    for (const [from] of chunks.slice(1)) expect(many.slice(from, from + 4)).not.toBe("  - ");
+    expect(chunksOf(many).length).toBeGreaterThan(1);
+    const all = await spans(many, "markdown", { ms: 60_000 });
+    expect(all.filter((token) => token === "const:keyword").length).toBe(40);
   });
 
   test("the context of a chunk stays as the parser reads it", async () => {
@@ -883,9 +906,9 @@ describe("Markdown chunks", () => {
     const text = `${"x".repeat(2 * 1024 * 1024 - 100)}\n\n# Details\n`;
     let parsed = 0;
     const chunks = [
-      ...markdownChunks(text, (from, to) => {
-        parsed += to - from;
-        return parser.parse(text.slice(from, to));
+      ...markdownChunks(text, (source) => {
+        parsed += source.length;
+        return parser.parse(source);
       }),
     ];
     whole(text, chunks);

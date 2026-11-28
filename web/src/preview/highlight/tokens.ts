@@ -237,20 +237,20 @@ class Joined {
 }
 
 /**
- * Adds the tokens of `tree` to `tokens`, in order: in the text of `joined`,
- * or else (at `base` in the text) those out of `outside` (sorted spans, none
- * by default). `before` runs before each token with its start, to add the
- * tokens of other trees in their place.
+ * Adds the tokens of `tree` from `from` (0 by default) to `tokens`, in
+ * order: in the text of `joined`, or else (at `base` in the text) those out
+ * of `outside` (sorted spans, none by default). `before` runs before each
+ * token with its start, to add the tokens of other trees in their place.
  */
 function colors(
   tree: Tree,
   base: number,
   tokens: TokenList,
-  clip: { joined?: Joined; outside?: readonly Span[] },
+  clip: { joined?: Joined; outside?: readonly Span[]; from?: number },
   before: (from: number) => void,
 ): void {
   let at = 0;
-  highlightTree(tree, highlighter, (start, end, classes) => {
+  const put = (start: number, end: number, classes: string) => {
     // A token in a styled parent has the classes of both: the inner one,
     // at the end, wins. Each class is one digit.
     const id = classes.charCodeAt(classes.length - 1) - 48;
@@ -275,7 +275,8 @@ function colors(
       from = Math.max(from, holes[hole]!.to);
     }
     tokens.push(from, to, id);
-  });
+  };
+  highlightTree(tree, highlighter, put, clip.from);
 }
 
 /** Adds the comments of a JSON parse (sorted start and end pairs) before
@@ -398,17 +399,18 @@ export async function syntaxTokens(
         loadMarkdown("blocks"),
         loadMarkdown("outline"),
       ]);
-      const window = (from: number, to: number, long: boolean) =>
+      const window = (source: string, long: boolean) =>
         parseTime.spend(
-          () =>
-            parseUntil(long ? outline : blocks, prefix.slice(from, to), parseTime.deadline()).tree,
+          () => parseUntil(long ? outline : blocks, source, parseTime.deadline()).tree,
         );
-      for (const [from, to] of markdownChunks(prefix, window)) {
-        const chunk = prefix.slice(from, to);
+      for (const [from, to, context] of markdownChunks(prefix, window)) {
+        // A chunk parses after its context, whose tokens are left out.
+        const chunk = context + prefix.slice(from, to);
+        const base = from - context.length;
         const { tree, stopped } = parseTime.spend(() =>
           parseUntil(parser, chunk, parseTime.deadline()),
         );
-        const end = from + Math.min(tree.length, stopped ?? Infinity);
+        const end = Math.max(from, base + Math.min(tree.length, stopped ?? Infinity));
         if (end < to) covered = Math.min(covered, end);
         const found = blocksOf(tree, chunk, fences);
         for (const { id } of found) {
@@ -422,8 +424,8 @@ export async function syntaxTokens(
         const parts: { id: PlainLanguage; ranges: Span[]; parser: Parser }[] = [];
         found.forEach((block, index) => {
           const ranges = block.ranges.map((range) => ({
-            from: range.from + from,
-            to: range.to + from,
+            from: range.from + base,
+            to: range.to + base,
           }));
           if (loaded[index] !== undefined)
             parts.push({ id: block.id, ranges, parser: loaded[index] });
@@ -466,7 +468,7 @@ export async function syntaxTokens(
         colorTime.spend(() => {
           // The Markdown tokens, but in the parts: there the code has its own.
           const holes = parts.flatMap((part) => part.ranges);
-          colors(tree, from, tokens, { outside: holes }, partsBefore);
+          colors(tree, base, tokens, { outside: holes, from: context.length }, partsBefore);
           partsBefore(end);
         });
         if (end < to) throw new Stop(end);
