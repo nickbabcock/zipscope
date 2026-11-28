@@ -138,7 +138,10 @@ describe("syntaxTokens", () => {
         '<script type="text/javascript; charset=utf-8">let b = 1;</script>' +
         '<script Type="text/template">let c = 3;</script>' +
         '<script type="model/gltf+json">{"m": 4}</script>' +
-        '<script type="application&#x2f;json">{"e": 5}</script>',
+        '<script type="application&#x2f;json">{"e": 5}</script>' +
+        '<script type="application/json&semi;charset=utf-8">{"s": 6}</script>' +
+        '<script type="application/foo!bar+json">{"x": 7}</script>' +
+        '<script type="application/json&semi">{"n": 8}</script>',
       "html",
     );
     expect(tokens).toContain('"k":name');
@@ -146,6 +149,10 @@ describe("syntaxTokens", () => {
     expect(tokens).not.toContain("3:literal");
     expect(tokens).toContain('"m":name');
     expect(tokens).toContain('"e":name');
+    expect(tokens).toContain('"s":name');
+    expect(tokens).toContain('"x":name');
+    // A name that is not one of the old ones needs its semicolon.
+    expect(tokens).not.toContain('"n":name');
   });
 
   test("Markdown: a fence in a quote or a list item gets its language", async () => {
@@ -173,6 +180,15 @@ describe("syntaxTokens", () => {
     const tokens = await spans('<div class="x">hi</div>\n\n' + fences + "\n", "markdown");
     expect(tokens).toContain("fn:keyword");
     expect(tokens).toContain("div:name");
+  });
+
+  test("Markdown: the HTML of the text does not give a ninth code block language", async () => {
+    const fences = ["cpp", "css", "go", "java", "python", "php", "yaml", "rust", "html"]
+      .map((id) => "```" + id + "\n" + (id === "html" ? "<b>x</b>" : "x") + "\n```")
+      .join("\n\n");
+    const tokens = await spans('<div class="x">hi</div>\n\n' + fences + "\n", "markdown");
+    expect(tokens).toContain("div:name");
+    expect(tokens).not.toContain("b:name");
   });
 
   test("Markdown: headings, code, marks and fenced code in its language", async () => {
@@ -249,6 +265,37 @@ describe("limits", () => {
     expect(result?.tokens.length).toBe(6);
     expect(result?.covered).toBe(7);
   });
+});
+
+describe("many comments", () => {
+  test("a JSON text with 70 000 comments keeps its colors", async () => {
+    const text = `${"// note\n".repeat(70_000)}{"active": 1}\n`;
+    const result = await syntaxTokens(text, "json");
+    expect(result).toBeDefined();
+    const tokens = await spans(text, "json");
+    expect(tokens.at(-2)).toBe('"active":name');
+    expect(tokens).toHaveLength(70_002);
+  });
+
+  test("a quoted JSON code block maps its comments in one pass", async () => {
+    const text = `> \`\`\`json\n${"> // c\n".repeat(900)}> {"k": 1}\n> \`\`\`\n`;
+    const tokens = await spans(text, "markdown");
+    expect(tokens.filter((token) => token === "// c:comment")).toHaveLength(900);
+    expect(tokens).toContain('"k":name');
+  });
+
+  test(
+    "a quoted code block of more lines than CODE_RANGES shows plain, at once",
+    { timeout: 20_000 },
+    async () => {
+      const text = `> \`\`\`json\n${"> // c\n".repeat(60_000)}> {"k": 1}\n> \`\`\`\n`;
+      const tokens = await spans(text, "markdown");
+      expect(tokens).not.toContain("// c:comment");
+      expect(tokens).not.toContain('"k":name');
+      // The marks of the quote keep their colors.
+      expect(tokens.filter((token) => token === ">:meta").length).toBeGreaterThan(60_000);
+    },
+  );
 });
 
 describe("hostile text", () => {

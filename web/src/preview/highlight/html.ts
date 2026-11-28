@@ -26,17 +26,74 @@ const JAVASCRIPT_TYPES = new Set([
   "text/x-javascript",
 ]);
 
-/** The named character references that a type can have. */
-const NAMED: Record<string, string> = { amp: "&", plus: "+", sol: "/", period: ".", hyphen: "-" };
+/** The named character references of the ASCII signs, which a type can
+ *  have. A letter or a digit has no name. */
+const NAMED: Record<string, string> = {
+  Tab: "\t",
+  NewLine: "\n",
+  excl: "!",
+  quot: '"',
+  QUOT: '"',
+  num: "#",
+  dollar: "$",
+  percnt: "%",
+  amp: "&",
+  AMP: "&",
+  apos: "'",
+  lpar: "(",
+  rpar: ")",
+  ast: "*",
+  midast: "*",
+  plus: "+",
+  comma: ",",
+  period: ".",
+  sol: "/",
+  colon: ":",
+  semi: ";",
+  lt: "<",
+  LT: "<",
+  equals: "=",
+  gt: ">",
+  GT: ">",
+  quest: "?",
+  commat: "@",
+  lsqb: "[",
+  lbrack: "[",
+  bsol: "\\",
+  rsqb: "]",
+  rbrack: "]",
+  Hat: "^",
+  lowbar: "_",
+  UnderBar: "_",
+  grave: "`",
+  DiacriticalGrave: "`",
+  lcub: "{",
+  lbrace: "{",
+  verbar: "|",
+  vert: "|",
+  VerticalLine: "|",
+  rcub: "}",
+  rbrace: "}",
+};
+
+/** The names that decode without a semicolon, as in HTML. */
+const LEGACY = new Set(["amp", "AMP", "lt", "LT", "gt", "GT", "quot", "QUOT"]);
 
 /** Decodes the character references of an attribute value: the parser
  *  gives the value as it is in the source. */
 function decode(value: string): string {
-  return value.replace(/&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z]+));?/gi, (whole, hex, decimal, name) => {
-    if (name !== undefined) return Object.hasOwn(NAMED, name) ? NAMED[name]! : whole;
-    const code = hex !== undefined ? parseInt(hex, 16) : Number(decimal);
-    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
-  });
+  return value.replace(
+    /&(?:#x([0-9a-f]+);?|#([0-9]+);?|([a-z]+)(;?))/gi,
+    (whole, hex, decimal, name, semi) => {
+      if (name !== undefined) {
+        // Only the old names decode without a semicolon.
+        const named = Object.hasOwn(NAMED, name) ? NAMED[name]! : undefined;
+        return named !== undefined && (semi === ";" || LEGACY.has(name)) ? named : whole;
+      }
+      const code = hex !== undefined ? parseInt(hex, 16) : Number(decimal);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    },
+  );
 }
 
 /** The type of a script: the value of its `type` attribute in any case of
@@ -65,7 +122,7 @@ const isJson = (attrs: Record<string, string>) => {
     type !== undefined &&
     (type === "importmap" ||
       type === "speculationrules" ||
-      /^(?:application|text)\/json$|^[\w.+-]+\/[\w.+-]+\+json$/.test(type))
+      /^(?:application|text)\/json$|^[\w!#$&^.+-]+\/[\w!#$&^.+-]+\+json$/.test(type))
   );
 };
 

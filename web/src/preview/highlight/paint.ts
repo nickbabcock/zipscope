@@ -171,7 +171,6 @@ export function paint(root: Element, scroller: Element, tokens: Uint32Array): ()
     const outer = scroller.getBoundingClientRect();
     const portLeft = outer.left + scroller.clientLeft;
     const portTop = outer.top + scroller.clientTop;
-    const port = { left: portLeft, top: portTop, width: scroller.clientWidth };
     const box = root.getBoundingClientRect();
     const page = doc.documentElement;
     const left = Math.max(portLeft, box.left, 0) + 2;
@@ -184,15 +183,21 @@ export function paint(root: Element, scroller: Element, tokens: Uint32Array): ()
     const share = (y: number) => Math.round(((y - box.top) / box.height) * length);
     const at = (x: number, y: number) => offsetAt(x, y) ?? share(y);
     const row = parseFloat(view.getComputedStyle(root).lineHeight);
-    if (box.width <= port.width + 1 || !(row > 0)) {
+    // The text is cut at a side: it is wider than the part that shows, or
+    // starts after a gutter and goes past the right edge.
+    const cut = box.left < portLeft - 1 || box.right > portLeft + scroller.clientWidth + 1;
+    if (!cut || !(row > 0)) {
       const first = at(left, top);
       const last = at(right, bottom);
       return [[Math.min(first, last), Math.max(first, last)]];
     }
     const spans: [number, number][] = [];
-    // The middle of each row that shows.
-    const start = box.top + (Math.floor((top - box.top) / row) + 0.5) * row;
-    for (let y = start; y < bottom; y += row) {
+    // Each row that shows, also in part: a point in its middle, or in the
+    // part of it that shows.
+    const firstRow = Math.floor((top - box.top) / row);
+    const lastRow = Math.floor((bottom - box.top) / row);
+    for (let index = firstRow; index <= lastRow; index++) {
+      const y = Math.min(Math.max(box.top + (index + 0.5) * row, top), bottom);
       const first = at(left, y);
       const last = at(right, y);
       spans.push([Math.min(first, last), Math.max(first, last)]);

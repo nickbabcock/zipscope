@@ -40,7 +40,7 @@ const highlighter = tagHighlighter([
  * parser reads as part of the fence) thus loads nothing. At most
  * `FENCE_LANGUAGES`, in the order of the blocks.
  */
-async function fenceLanguages(text: string): Promise<PlainLanguage[]> {
+async function fenceLanguages(text: string): Promise<{ fences: PlainLanguage[]; html: boolean }> {
   const fences = new Set<PlainLanguage>();
   let html = false;
   const tree = (await loadMarkdown(new Map())).parse(text);
@@ -52,8 +52,7 @@ async function fenceLanguages(text: string): Promise<PlainLanguage[]> {
       if (id !== undefined && id !== "markdown") fences.add(id);
     },
   });
-  // HTML does not count against the code blocks.
-  return html ? [...fences, "html"] : [...fences];
+  return { fences: [...fences], html };
 }
 
 /** The parser of a language. The JSON parser (also in a Markdown code
@@ -62,13 +61,17 @@ async function parserOf(language: LanguageId, text: string, comments: number[]):
   const withComments = (id: PlainLanguage, parser: Parser) =>
     id === "json" ? new JsoncParser(parser, comments) : parser;
   if (language !== "markdown") return withComments(language, await loadParser(language));
+  const { fences, html } = await fenceLanguages(text);
+  // A parser that does not load leaves its code plain.
+  const load = (id: PlainLanguage) => loadParser(id).catch(() => undefined);
   const code = new Map<LanguageId, Parser>();
-  for (const id of await fenceLanguages(text)) {
-    // A code block whose parser does not load shows plain.
-    const parser = await loadParser(id).catch(() => undefined);
+  for (const id of fences) {
+    const parser = await load(id);
     if (parser !== undefined) code.set(id, withComments(id, parser));
   }
-  return loadMarkdown(code);
+  // The HTML of the text, apart from the code blocks: it does not take the
+  // place of a code block language.
+  return loadMarkdown(code, html ? await load("html") : undefined);
 }
 
 /** Thrown to stop `highlightTree` at the token limit. */

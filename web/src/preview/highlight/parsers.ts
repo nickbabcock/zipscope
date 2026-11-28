@@ -42,7 +42,11 @@ export function loadParser(id: PlainLanguage): Promise<Parser> {
   return loading;
 }
 
-/** Loads the Markdown parser, with the parsers of the code blocks. */
-export function loadMarkdown(code: ReadonlyMap<LanguageId, Parser>): Promise<Parser> {
-  return import("./markdown").then((m) => m.markdownParser(code));
+/** Loads the Markdown parser, with the parsers of the code blocks and the
+ *  parser of its HTML. */
+export function loadMarkdown(
+  code: ReadonlyMap<LanguageId, Parser>,
+  html?: Parser,
+): Promise<Parser> {
+  return import("./markdown").then((m) => m.markdownParser(code, html));
 }

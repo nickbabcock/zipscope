@@ -1,6 +1,7 @@
 // The paint of syntax tokens as CSS highlights, in a real browser: the
 // range budget, and the window of ranges that follows the scroll.
 import { afterEach, expect, test } from "vitest";
+import { page } from "vitest/browser";
 import { PAINT_RANGES, paint } from "../src/preview/highlight/paint";
 
 const LINE = 20;
@@ -133,11 +134,14 @@ test("text wider than the scroller gets colors in the columns that show", async 
   }
   cleanup = paint(root, scroller, tokens);
   const char = root.getBoundingClientRect().width / WIDTH;
+  // A position where 9 px of the bottom row show.
+  const partial = 600 + ((((9 - ((600 + scroller.clientHeight) % LINE)) % LINE) + LINE) % LINE);
   for (const [left, top] of [
     [0, 0],
     [40_000, 600],
     [40_100, 620],
     [10_000, 1600],
+    [40_000, partial],
   ] as const) {
     scroller.scrollLeft = left;
     scroller.scrollTop = top;
@@ -158,6 +162,52 @@ test("text wider than the scroller gets colors in the columns that show", async 
     }
     expect(missing, `at ${left}, ${top}`).toBe(0);
   }
+});
+
+test("text after a gutter that goes past the right edge gets colors in each row that shows", async () => {
+  // As the view of a long text: the line numbers, then the text, which is
+  // narrower than the scroller but goes past its right edge. A token on
+  // each character: the rows that show have fewer tokens than one paint
+  // has ranges, but the rows from end to end have more.
+  await page.viewport(1800, 1600);
+  const COLUMNS = 180;
+  const ROWS = 200;
+  const scroller = document.createElement("div");
+  scroller.style.cssText = "height: 1400px; width: 1700px; overflow: auto";
+  const grid = document.createElement("div");
+  grid.style.cssText =
+    "display: grid; grid-template-columns: 500px max-content; width: max-content";
+  const gutter = document.createElement("div");
+  const root = document.createElement("pre");
+  root.style.cssText = "margin: 0; font: 12px/20px monospace";
+  root.textContent = `${"x".repeat(COLUMNS - 1)}\n`.repeat(ROWS);
+  grid.append(gutter, root);
+  scroller.append(grid);
+  document.body.append(scroller);
+  const box = root.getBoundingClientRect();
+  expect(box.width).toBeLessThan(scroller.clientWidth);
+  expect(box.right).toBeGreaterThan(scroller.clientWidth);
+  const tokens = new Uint32Array(COLUMNS * ROWS * 3);
+  for (let at = 0; at < COLUMNS * ROWS; at++) {
+    tokens[3 * at] = at;
+    tokens[3 * at + 1] = at + 1;
+    tokens[3 * at + 2] = 3;
+  }
+  cleanup = paint(root, scroller, tokens);
+  await frame();
+  const shown = new Set<number>();
+  for (const range of CSS.highlights.get("zs-literal") ?? []) shown.add(range.startOffset);
+  const char = box.width / COLUMNS;
+  const visibleColumns = Math.floor((scroller.clientWidth - 500) / char) - 1;
+  const rows = Math.floor(scroller.clientHeight / LINE);
+  let missing = 0;
+  for (let row = 0; row < rows; row++) {
+    for (let column = 0; column < visibleColumns; column++) {
+      if (!shown.has(row * COLUMNS + column)) missing++;
+    }
+  }
+  expect(rows * visibleColumns).toBeLessThan(PAINT_RANGES);
+  expect(missing).toBe(0);
 });
 
 test("the ranges go when the paint ends", () => {

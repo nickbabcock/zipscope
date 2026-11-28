@@ -101,6 +101,7 @@ export class JsoncParser extends Parser {
   ): PartialParse {
     // The text of the ranges, one after the other, and where each starts.
     const starts: number[] = [];
+    const size = (index: number) => ranges[index]!.to - ranges[index]!.from;
     let joined = "";
     for (const range of ranges) {
       starts.push(joined.length);
@@ -108,20 +109,26 @@ export class JsoncParser extends Parser {
     }
     const spans: number[] = [];
     const comments = commentSpans(joined);
+    // The comments and the ranges are in order: the first range that a
+    // comment can be in only moves forward.
+    let range = 0;
     for (let index = 0; index < comments.length; index += 2) {
+      const commentFrom = comments[index]!;
+      const commentTo = comments[index + 1]!;
+      while (range < ranges.length && starts[range]! + size(range) <= commentFrom) range++;
       // A comment can go over ranges (a block comment in a Markdown quote):
       // each piece in a range is a span of the document.
-      for (let range = 0; range < ranges.length; range++) {
-        const base = starts[range]!;
-        const size = ranges[range]!.to - ranges[range]!.from;
-        const start = Math.max(comments[index]!, base);
-        const end = Math.min(comments[index + 1]!, base + size);
+      for (let piece = range; piece < ranges.length && starts[piece]! < commentTo; piece++) {
+        const base = starts[piece]!;
+        const start = Math.max(commentFrom, base);
+        const end = Math.min(commentTo, base + size(piece));
         if (start < end) {
-          spans.push(ranges[range]!.from + start - base, ranges[range]!.from + end - base);
+          spans.push(ranges[piece]!.from + start - base, ranges[piece]!.from + end - base);
         }
       }
     }
-    this.found.push(...spans);
+    // One at a time: a spread of many comments would overflow the stack.
+    for (const span of spans) this.found.push(span);
     const masked = spans.length === 0 ? input : new MaskedInput(input, spans);
     return this.json.startParse(masked, fragments, ranges);
   }

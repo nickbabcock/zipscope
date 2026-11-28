@@ -129,17 +129,32 @@ const FENCES: Record<string, LanguageId> = {
   typescript: "typescript",
 };
 
-/** The options of env that take the next word: `-u NAME`, `-C DIR` and
- *  `-P PATH`, also as the last of a group (`-iu NAME`). */
-const ENV_ARGUMENT = /^(?:-[^-]*[uCP]|--unset|--chdir)$/;
+/** The short options of env that take an argument: `-u NAME`, `-C DIR`
+ *  and `-P PATH`. */
+const ENV_ARGUMENT = new Set(["u", "C", "P"]);
+
+/** True when an option word of env takes the next word as its argument:
+ *  `--unset`, `--chdir`, or a group whose first option with an argument is
+ *  its last letter (`-iu NAME`; in `-uCC` the argument is `CC`). */
+function takesNext(word: string): boolean {
+  if (word === "--unset" || word === "--chdir") return true;
+  if (word.startsWith("--")) return false;
+  for (let index = 1; index < word.length; index++) {
+    if (ENV_ARGUMENT.has(word[index]!)) return index === word.length - 1;
+  }
+  return false;
+}
 
 /** The command of the words after env: the first word that is not an
  *  option, an argument of an option or a variable (`NAME=value`). */
 function envCommand(words: string[]): string | undefined {
   for (let index = 0; index < words.length; index++) {
     const word = words[index]!;
-    if (ENV_ARGUMENT.test(word)) index++;
-    else if (!word.startsWith("-") && !word.includes("=")) return word;
+    if (word.startsWith("-")) {
+      if (takesNext(word)) index++;
+    } else if (!word.includes("=")) {
+      return word;
+    }
   }
   return undefined;
 }
