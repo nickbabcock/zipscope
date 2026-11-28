@@ -486,7 +486,7 @@ describe("order in quotes", () => {
 });
 
 describe("Markdown chunks", () => {
-  const parser = markdownParser("full");
+  const parser = markdownParser("structure");
   const chunksOf = (text: string) => [
     ...markdownChunks(text, (from, to) => parser.parse(text.slice(from, to))),
   ];
@@ -545,7 +545,12 @@ describe("Markdown chunks", () => {
     ]) {
       const chunks = chunksOf(text);
       whole(text, chunks);
-      expect(chunks[0]![1], text.slice(0, 12)).toBeGreaterThanOrEqual(text.indexOf("after") - 1);
+      // No cut is in the code: from its first line to its last.
+      const first = text.lastIndexOf("\n", text.search(/```|<script/)) + 1;
+      const last = text.indexOf("\n", text.search(/```\r?\n\n|<\/script>/)) + 1;
+      for (const [from] of chunks.slice(1)) {
+        expect(from <= first || from >= last, `${text.slice(0, 12)} cut at ${from}`).toBe(true);
+      }
     }
   });
 
@@ -587,6 +592,24 @@ describe("Markdown chunks", () => {
         "const:keyword",
       );
     }
+  });
+
+  test("code in containers keeps its colors: more marks and tabs, and the text after it", async () => {
+    const tail = "const tail = 42;";
+    for (const text of [
+      `> -\t\`\`\`js\n${">   let x = 1;\n".repeat(1500)}>   ${tail}\n>   \`\`\`\n`,
+      // The inner item's text starts at column 6, after the tab.
+      `-\t- \`\`\`js\n${"      let x = 1;\n".repeat(1500)}      ${tail}\n      \`\`\`\n`,
+    ]) {
+      expect(await spans(text, "markdown", { ms: 60_000 }), text.slice(0, 8)).toContain(
+        "const:keyword",
+      );
+    }
+    // The text after long code in a nested item stays in the item.
+    const nested = `- a\n  - b\n\n    \`\`\`js\n${"    let x = 1;\n".repeat(1500)}    \`\`\`\n\n    # Details\n\n    \`\`\`js\n    ${tail}\n    \`\`\`\n`;
+    const tokens = await spans(nested, "markdown", { ms: 60_000 });
+    expect(tokens).toContain(" Details:keyword");
+    expect(tokens).toContain("const:keyword");
   });
 
   test("raw HTML in a quote goes on over a line with only the quote mark", async () => {

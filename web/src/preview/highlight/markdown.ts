@@ -21,5 +21,10 @@ const INLINE = [
 
 export function markdownParser(mode: MarkdownMode): Parser {
   if (mode === "minimal") return parser.configure([Table, TaskList, { remove: INLINE }]);
+  // The structure: also no link references, whose titles take time in
+  // n * n when they do not end.
+  if (mode === "structure") {
+    return parser.configure([Table, TaskList, { remove: [...INLINE, "LinkReference"] }]);
+  }
   return parser.configure([Table, TaskList, Strikethrough]);
 }
