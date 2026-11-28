@@ -679,6 +679,16 @@ describe("Markdown chunks", () => {
     expect(tokens.filter((token) => token === " After:keyword").length).toBeGreaterThan(4500);
   });
 
+  test("a closed fence at the end, after a cut, keeps its colors", async () => {
+    const text = `${"words in a long paragraph\n".repeat(700)}\n  \`\`\`js\n${"  let x = 1;\n".repeat(1500)}  const tail = 42;\n  \`\`\`\n`;
+    expect(await spans(text, "markdown", { ms: 60_000 })).toContain("const:keyword");
+  });
+
+  test("a table after a list keeps the place where the list ends", async () => {
+    const text = `- a\n  - b\n\n    \`\`\`js\n${"    let x = 1;\n".repeat(1500)}    \`\`\`\n\n    \`\`\`js\n    const tail = 42;\n    \`\`\`\n\n    prose\n| a | b |\n| - | - |\n${"| 1 | 2 |\n".repeat(2000)}`;
+    expect(await spans(text, "markdown", { ms: 60_000 })).toContain("const:keyword");
+  });
+
   test("a long line after long code does not slow the window that grows over it", async () => {
     const text = `- a\n\n  \`\`\`js\n${"  let x = 1;\n".repeat(1500)}  \`\`\`\n\n  words\n  |\n  ${" ".repeat(96 * 1024)}x\n`;
     const started = performance.now();

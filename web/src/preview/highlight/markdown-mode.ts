@@ -95,8 +95,19 @@ function structureOf(tree: Tree, text: string, start: number) {
 }
 
 /** Parses the structure of a window of a text: `long` for a window that
- *  grows over long code, which needs only where the code ends. */
+ *  grows over long code and has a line over `CHUNK_MOST`, whose parse
+ *  must not take time in n * n on that line. */
 export type StructureParse = (from: number, to: number, long: boolean) => Tree;
+
+/** True when a line of `text` from `from` to `to` is over `CHUNK_MOST`. */
+function hasLongLine(text: string, from: number, to: number): boolean {
+  for (let at = from; at < to;) {
+    const next = nextLine(text, at);
+    if (next - at > CHUNK_MOST) return true;
+    at = next;
+  }
+  return false;
+}
 
 /** Where the chunk that starts at `start` ends. */
 function chunkEnd(
@@ -111,7 +122,8 @@ function chunkEnd(
     const reach = Math.min(text.length, start + size);
     const end =
       reach === text.length ? reach : Math.max(lineStart(text, reach), nextLine(text, start));
-    const { starts, code } = structureOf(parse(start, end, size > CHUNK_MOST), text, start);
+    const long = size > CHUNK_MOST && hasLongLine(text, start, end);
+    const { starts, code } = structureOf(parse(start, end, long), text, start);
     // The last start at most `CHUNK_MOST` on.
     const within = starts.filter((at) => at <= most).at(-1);
     if (within !== undefined) return { to: within, cut: false };
@@ -123,19 +135,25 @@ function chunkEnd(
     const cut = line > start ? line : cutAt(text, most);
     const open = (node: SyntaxNode) =>
       end < text.length && /^[\s>]*$/.test(text.slice(start + node.to, end));
-    const long = code.find(
+    const inCode = code.find(
       (node) => start + node.from < cut && (start + node.to > cut || open(node)),
     );
-    if (long === undefined) return { to: cut, cut: true };
+    if (inCode === undefined) return { to: cut, cut: true };
     // After a cut in a block, the chunk can start out of the containers of
     // code that is in it, and read a fence that does not close for them (an
-    // indent of 4): such code that goes on to the end of the text is cut as
-    // other text, so the rest of the text is not code.
-    if (afterCut && end === text.length && /^\s*$/.test(text.slice(start + long.to))) {
+    // indent of 4): such a fence with no end, that goes on to the end of the
+    // text, is cut as other text, so the rest of the text is not code.
+    const unclosed = inCode.name === "FencedCode" && inCode.getChildren("CodeMark").length < 2;
+    if (
+      afterCut &&
+      unclosed &&
+      end === text.length &&
+      /^\s*$/.test(text.slice(start + inCode.to))
+    ) {
       return { to: cut, cut: true };
     }
-    const after = nextLine(text, start + long.to);
-    if (!open(long)) {
+    const after = nextLine(text, start + inCode.to);
+    if (!open(inCode)) {
       // The next start after the code (or the end of the text), so the text
       // after the code in its containers stays in them; or the line after
       // the code, when more than `CHUNK_MOST` comes between.
