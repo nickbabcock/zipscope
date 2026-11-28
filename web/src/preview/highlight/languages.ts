@@ -129,6 +129,21 @@ const FENCES: Record<string, LanguageId> = {
   typescript: "typescript",
 };
 
+/** The options of env that take the next word: `-u NAME`, `-C DIR` and
+ *  `-P PATH`, also as the last of a group (`-iu NAME`). */
+const ENV_ARGUMENT = /^(?:-[^-]*[uCP]|--unset|--chdir)$/;
+
+/** The command of the words after env: the first word that is not an
+ *  option, an argument of an option or a variable (`NAME=value`). */
+function envCommand(words: string[]): string | undefined {
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index]!;
+    if (ENV_ARGUMENT.test(word)) index++;
+    else if (!word.startsWith("-") && !word.includes("=")) return word;
+  }
+  return undefined;
+}
+
 /** The value of an own key of `table`, never of a key of Object. */
 const own = (table: Record<string, LanguageId>, key: string): LanguageId | undefined =>
   Object.hasOwn(table, key) ? table[key] : undefined;
@@ -155,9 +170,7 @@ export function languageOf(name: string, text: string): LanguageId | undefined {
   let command = words.shift();
   // `#!/usr/bin/env python3` names the interpreter after env, also after
   // its options and variables: `#!/usr/bin/env -S deno run`.
-  if (command?.slice(command.lastIndexOf("/") + 1) === "env") {
-    command = words.find((word) => !word.startsWith("-") && !word.includes("="));
-  }
+  if (command?.slice(command.lastIndexOf("/") + 1) === "env") command = envCommand(words);
   if (command === undefined) return undefined;
   return own(INTERPRETERS, command.slice(command.lastIndexOf("/") + 1));
 }

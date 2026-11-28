@@ -37,6 +37,8 @@ describe("languageOf", () => {
     expect(languageOf("bin/tool", "#!/usr/bin/env -S deno run --allow-net\n")).toBe("typescript");
     expect(languageOf("bin/tool", "#!/usr/bin/env NODE_ENV=production node\n")).toBe("javascript");
     expect(languageOf("bin/tool", "#! /usr/bin/python3\r\n")).toBe("python");
+    expect(languageOf("bin/tool", "#!/usr/bin/env -S -u PYTHONPATH python3\n")).toBe("python");
+    expect(languageOf("bin/tool", "#!/usr/bin/env -iu HOME -C /tmp node\n")).toBe("javascript");
     expect(languageOf("bin/tool", "plain text")).toBeUndefined();
     // The name wins.
     expect(languageOf("bin/tool.rs", "#!/usr/bin/env python3\n")).toBe("rust");

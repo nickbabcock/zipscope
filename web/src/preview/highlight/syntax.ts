@@ -19,9 +19,6 @@ export const SYNTAX_CLASSES = [
 export const SYNTAX_CHARS = 2 * 1024 * 1024;
 /** The most tokens of one text. */
 export const SYNTAX_TOKENS = 400_000;
-/** The cut goes back to a line end only this far. */
-const LINE_BACK = 64 * 1024;
-
 /** The tokens of a text. */
 export interface SyntaxTokens {
   /** Three numbers for each token, in order: its start, its end (UTF-16
@@ -38,15 +35,12 @@ export interface HighlightWorkerApi {
 }
 
 /**
- * The first characters of a text, up to `limit`: to the end of a line when
- * one is near, else at `limit`, so the colors of a long minified line do
- * not stop far before it. The cut never splits a surrogate pair.
+ * The first characters of a text, up to `limit`. The cut does not go back
+ * to a line end: then one more byte from "Load more" could take the colors
+ * from a long line that had them. It never splits a surrogate pair.
  */
 export function syntaxPrefix(text: string, limit = SYNTAX_CHARS): string {
   if (text.length <= limit) return text;
-  const line = text.lastIndexOf("\n", limit - 1);
-  if (line !== -1 && line + 1 >= limit - LINE_BACK) return text.slice(0, line + 1);
   const code = text.charCodeAt(limit - 1);
-  const end = code >= 0xd800 && code <= 0xdbff ? limit - 1 : limit;
-  return text.slice(0, end);
+  return text.slice(0, code >= 0xd800 && code <= 0xdbff ? limit - 1 : limit);
 }

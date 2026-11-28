@@ -33,6 +33,7 @@
     "src/read/worker.ts",
     "src/preview/highlight/worker.ts",
     "src/preview/highlight/html.ts",
+    "src/preview/highlight/jsonc.ts",
     "src/preview/highlight/languages.ts",
     "src/preview/highlight/markdown.ts",
     "src/preview/highlight/parsers.ts",

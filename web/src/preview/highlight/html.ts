@@ -26,11 +26,27 @@ const JAVASCRIPT_TYPES = new Set([
   "text/x-javascript",
 ]);
 
+/** The named character references that a type can have. */
+const NAMED: Record<string, string> = { amp: "&", plus: "+", sol: "/", period: ".", hyphen: "-" };
+
+/** Decodes the character references of an attribute value: the parser
+ *  gives the value as it is in the source. */
+function decode(value: string): string {
+  return value.replace(/&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z]+));?/gi, (whole, hex, decimal, name) => {
+    if (name !== undefined) return Object.hasOwn(NAMED, name) ? NAMED[name]! : whole;
+    const code = hex !== undefined ? parseInt(hex, 16) : Number(decimal);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
+}
+
 /** The type of a script: the value of its `type` attribute in any case of
- *  letters, without parameters, in lower case. Undefined with none. */
+ *  letters, decoded, without parameters, in lower case. Undefined with
+ *  none. */
 function typeOf(attrs: Record<string, string>): string | undefined {
   for (const [name, value] of Object.entries(attrs)) {
-    if (name.toLowerCase() === "type") return value.split(";", 1)[0]!.trim().toLowerCase();
+    if (name.toLowerCase() === "type") {
+      return decode(value).split(";", 1)[0]!.trim().toLowerCase();
+    }
   }
   return undefined;
 }
@@ -41,14 +57,15 @@ const isScript = (attrs: Record<string, string>) => {
   return type === undefined || type === "" || type === "module" || JAVASCRIPT_TYPES.has(type);
 };
 
-/** JSON, a JSON type (`+json`), import maps and speculation rules. */
+/** JSON, a type with the `+json` suffix, import maps and speculation
+ *  rules. */
 const isJson = (attrs: Record<string, string>) => {
   const type = typeOf(attrs);
   return (
     type !== undefined &&
     (type === "importmap" ||
       type === "speculationrules" ||
-      /^(?:application|text)\/(?:[\w.+-]+\+)?json$/.test(type))
+      /^(?:application|text)\/json$|^[\w.+-]+\/[\w.+-]+\+json$/.test(type))
   );
 };
 

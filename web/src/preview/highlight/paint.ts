@@ -83,12 +83,6 @@ export function paint(root: Element, scroller: Element, tokens: Uint32Array): ()
   const count = tokens.length / 3;
 
   let painted: [Highlight, StaticRange][] = [];
-  /** The characters that have their ranges, and the part that showed when
-   *  they were painted. */
-  let from = 0;
-  let to = 0;
-  let shownFrom = 0;
-  let shownTo = 0;
   const clear = () => {
     for (const [highlight, range] of painted) highlight.delete(range);
     painted = [];
@@ -164,53 +158,130 @@ export function paint(root: Element, scroller: Element, tokens: Uint32Array): ()
     return index === undefined ? undefined : bases[index]! + offset;
   };
 
-  /** The characters that show, from the corners of the visible text. */
-  const visible = (): [number, number] | undefined => {
-    const port = scroller.getBoundingClientRect();
+  /**
+   * The characters that show, as spans in text order. Text that wraps (or
+   * fits the width) shows one span: from the top left corner to the bottom
+   * right one. Text wider than the scroller shows a span on each row, so
+   * the columns out of view at the sides get no ranges first.
+   */
+  const visible = (): [number, number][] => {
+    // The part of the scroller that shows its content, in the window: not
+    // its border, its scroll bars or what is out of the window, where a
+    // point finds no text.
+    const outer = scroller.getBoundingClientRect();
+    const portLeft = outer.left + scroller.clientLeft;
+    const portTop = outer.top + scroller.clientTop;
+    const port = { left: portLeft, top: portTop, width: scroller.clientWidth };
     const box = root.getBoundingClientRect();
-    const left = Math.max(port.left, box.left) + 2;
-    const right = Math.min(port.right, box.right) - 2;
-    const top = Math.max(port.top, box.top) + 1;
-    const bottom = Math.min(port.bottom, box.bottom) - 1;
-    if (right <= left || bottom <= top) return undefined;
+    const page = doc.documentElement;
+    const left = Math.max(portLeft, box.left, 0) + 2;
+    const right = Math.min(portLeft + scroller.clientWidth, box.right, page.clientWidth) - 2;
+    const top = Math.max(portTop, box.top, 0) + 1;
+    const bottom = Math.min(portTop + scroller.clientHeight, box.bottom, page.clientHeight) - 1;
+    if (right <= left || bottom <= top) return [];
     // A point off the text (in a gap) gives no offset: then the share of
     // the height gives one.
     const share = (y: number) => Math.round(((y - box.top) / box.height) * length);
-    const first = offsetAt(left, top) ?? share(top);
-    const last = offsetAt(right, bottom) ?? share(bottom);
-    return [Math.min(first, last), Math.max(first, last)];
+    const at = (x: number, y: number) => offsetAt(x, y) ?? share(y);
+    const row = parseFloat(view.getComputedStyle(root).lineHeight);
+    if (box.width <= port.width + 1 || !(row > 0)) {
+      const first = at(left, top);
+      const last = at(right, bottom);
+      return [[Math.min(first, last), Math.max(first, last)]];
+    }
+    const spans: [number, number][] = [];
+    // The middle of each row that shows.
+    const start = box.top + (Math.floor((top - box.top) / row) + 0.5) * row;
+    for (let y = start; y < bottom; y += row) {
+      const first = at(left, y);
+      const last = at(right, y);
+      spans.push([Math.min(first, last), Math.max(first, last)]);
+    }
+    return spans;
   };
 
-  /** Paints the part that shows first, then the text after it and the
-   *  text before it, with half of the ranges that are left each. */
-  const paintAround = (first: number, last: number) => {
+  /** The characters that have their ranges, as sorted spans that do not
+   *  touch. */
+  let covered: [number, number][] = [];
+  /** True when the last paint ran out of ranges. */
+  let full = false;
+  /** The margin of the last paint. */
+  let margin = 0;
+  const cover = (start: number, end: number) => {
+    if (end > start) covered.push([start, end]);
+  };
+  /** True when `start..end` has its ranges. An empty span has. */
+  const isCovered = (start: number, end: number) =>
+    start >= end || covered.some(([from, to]) => from <= start && end <= to);
+
+  /**
+   * Paints the spans that show first, then a margin at the sides of each
+   * span, then the text after them and the text before them, with half of
+   * the ranges that are left each.
+   */
+  const paintAround = (spans: [number, number][]) => {
     clear();
-    const margin = Math.max(MARGIN_CHARS, last - first);
-    shownFrom = first;
-    shownTo = last;
-    to = add(first, last, true, PAINT_RANGES);
-    from = first;
-    if (to < last) return;
-    to = add(
-      last,
-      Math.min(length, last + 2 * margin),
-      true,
-      painted.length + (PAINT_RANGES - painted.length) / 2,
-    );
-    from = add(Math.max(0, first - margin), first, false, PAINT_RANGES);
+    covered = [];
+    full = true;
+    const first = spans[0]![0];
+    const last = spans.at(-1)![1];
+    const width = spans.reduce((sum, [start, end]) => sum + end - start, 0);
+    margin = Math.max(MARGIN_CHARS, width);
+    done: {
+      for (const [start, end] of spans) {
+        const reached = add(start, end, true, PAINT_RANGES);
+        cover(start, reached);
+        if (reached < end) break done;
+      }
+      if (spans.length > 1) {
+        // The columns next to the ones that show, for a scroll to the side.
+        const most = painted.length + (PAINT_RANGES - painted.length) / 2;
+        for (const [start, end] of spans) {
+          const side = end - start;
+          const after = add(end, Math.min(length, end + side), true, most);
+          cover(end, after);
+          const before = add(Math.max(0, start - side), start, false, most);
+          cover(before, start);
+          if (painted.length >= most) break done;
+        }
+      }
+      const end = Math.min(length, last + 2 * margin);
+      const after = add(last, end, true, painted.length + (PAINT_RANGES - painted.length) / 2);
+      cover(last, after);
+      const start = Math.max(0, first - margin);
+      const before = add(start, first, false, PAINT_RANGES);
+      cover(before, first);
+      full = after < end || before > start;
+    }
+    // Join the spans that touch.
+    covered.sort((a, b) => a[0] - b[0]);
+    const joined: [number, number][] = [];
+    for (const span of covered) {
+      const previous = joined.at(-1);
+      if (previous !== undefined && span[0] <= previous[1]) {
+        previous[1] = Math.max(previous[1], span[1]);
+      } else {
+        joined.push([...span]);
+      }
+    }
+    covered = joined;
   };
 
   const update = () => {
-    const shown = visible();
-    if (shown === undefined) return;
-    const [first, last] = shown;
-    // Paint again only when the part that shows went half of the way to an
-    // end of the span that has its ranges.
+    const spans = visible();
+    if (spans.length === 0) return;
+    const first = spans[0]![0];
+    const last = spans.at(-1)![1];
+    // Paint again when a span that shows has no ranges, or (while the
+    // ranges did not run out) when the part that shows went half of the way
+    // to an end of the text that has its ranges.
     const inside =
       painted.length > 0 &&
-      first >= from + (from === 0 ? 0 : (shownFrom - from) / 2) &&
-      last <= to - (to === length ? 0 : (to - shownTo) / 2);
-    if (!inside) paintAround(first, last);
+      spans.every(([start, end]) => isCovered(start, end)) &&
+      (full ||
+        (isCovered(Math.max(0, first - margin / 2), first) &&
+          isCovered(last, Math.min(length, last + margin / 2))));
+    if (!inside) paintAround(spans);
   };
 
   let frame: number | undefined;

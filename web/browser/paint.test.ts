@@ -15,17 +15,17 @@ afterEach(() => {
 /** A scroller (400 px high by default) with one 20 px line element for each line, as the
  *  wrapped text view. Returns the text root, the scroller and the offset of
  *  the start of each line. */
-function lines(texts: string[], size = "height: 400px; width: 600px") {
+function lines(texts: string[], size = "height: 400px; width: 380px", line = LINE) {
   const scroller = document.createElement("div");
-  scroller.style.cssText = `${size}; overflow: auto; font: 12px/20px monospace`;
+  scroller.style.cssText = `${size}; overflow: auto; font: ${line * 0.6}px/${line}px monospace`;
   const root = document.createElement("div");
   const starts: number[] = [];
   let length = 0;
   for (const text of texts) {
-    const line = document.createElement("div");
-    line.style.cssText = `height: ${LINE}px; white-space: pre`;
-    line.textContent = text;
-    root.append(line);
+    const element = document.createElement("div");
+    element.style.cssText = `height: ${line}px; white-space: pre`;
+    element.textContent = text;
+    root.append(element);
     starts.push(length);
     length += text.length;
   }
@@ -80,26 +80,28 @@ test("few tokens with too many ranges fall back to the window, and the end gets 
 });
 
 test("a dense text gets colors on every line that shows, wherever it scrolls", async () => {
-  // A token on each character: 200 on each of 1000 lines. The part that
-  // shows (40 lines, 8000 tokens) and its margins have more tokens than
-  // one paint has ranges.
-  const WIDTH = 200;
-  const texts = Array.from({ length: 1000 }, () => `${"x".repeat(WIDTH - 1)}\n`);
-  const { root, scroller, starts } = lines(texts, "height: 800px; width: 1800px");
-  const tokens = new Uint32Array(1000 * WIDTH * 3);
-  for (let at = 0; at < 1000 * WIDTH; at++) {
+  // A token on each character, with 8 px lines: about 100 rows of 100
+  // tokens show. The part that shows fits in one paint, but not with the
+  // margin before it, which is as large.
+  const LINE_SMALL = 8;
+  const WIDTH = 100;
+  const ROWS = 4000;
+  const texts = Array.from({ length: ROWS }, () => `${"x".repeat(WIDTH - 1)}\n`);
+  const { root, scroller, starts } = lines(texts, "height: 800px; width: 400px", LINE_SMALL);
+  const tokens = new Uint32Array(ROWS * WIDTH * 3);
+  for (let at = 0; at < ROWS * WIDTH; at++) {
     tokens[3 * at] = at;
     tokens[3 * at + 1] = at + 1;
     tokens[3 * at + 2] = 3;
   }
   cleanup = paint(root, scroller, tokens);
-  for (const top of [0, 6000, 7000, 19_200, 2000]) {
+  for (const top of [0, 12_000, 12_400, 31_200, 4000]) {
     scroller.scrollTop = top;
     await frame();
     expect(total()).toBeLessThanOrEqual(PAINT_RANGES);
     const shown = painted(root, "zs-literal", starts);
-    const first = Math.floor(scroller.scrollTop / LINE);
-    const last = Math.min(999, Math.floor((scroller.scrollTop + 799) / LINE));
+    const first = Math.floor(scroller.scrollTop / LINE_SMALL);
+    const last = Math.min(ROWS - 1, Math.floor((scroller.scrollTop + 799) / LINE_SMALL));
     let missing = 0;
     for (let line = first; line <= last; line++) {
       for (let index = 0; index < WIDTH; index++) {
@@ -107,6 +109,54 @@ test("a dense text gets colors on every line that shows, wherever it scrolls", a
       }
     }
     expect(missing, `at ${top}`).toBe(0);
+  }
+});
+
+test("text wider than the scroller gets colors in the columns that show", async () => {
+  // One text node, as the view of a long text, with rows of 13 000
+  // tokens: the rows that show, from end to end, have far more tokens
+  // than one paint has ranges.
+  const WIDTH = 13_000;
+  const ROWS = 100;
+  const scroller = document.createElement("div");
+  scroller.style.cssText = "height: 400px; width: 380px; overflow: auto";
+  const root = document.createElement("pre");
+  root.style.cssText = "margin: 0; font: 12px/20px monospace; width: max-content";
+  root.textContent = `${"x".repeat(WIDTH - 1)}\n`.repeat(ROWS);
+  scroller.append(root);
+  document.body.append(scroller);
+  const tokens = new Uint32Array(WIDTH * ROWS * 3);
+  for (let at = 0; at < WIDTH * ROWS; at++) {
+    tokens[3 * at] = at;
+    tokens[3 * at + 1] = at + 1;
+    tokens[3 * at + 2] = 3;
+  }
+  cleanup = paint(root, scroller, tokens);
+  const char = root.getBoundingClientRect().width / WIDTH;
+  for (const [left, top] of [
+    [0, 0],
+    [40_000, 600],
+    [40_100, 620],
+    [10_000, 1600],
+  ] as const) {
+    scroller.scrollLeft = left;
+    scroller.scrollTop = top;
+    await frame();
+    expect(total()).toBeLessThanOrEqual(PAINT_RANGES);
+    const shown = new Set<number>();
+    for (const range of CSS.highlights.get("zs-literal") ?? []) shown.add(range.startOffset);
+    const first = Math.floor(scroller.scrollTop / LINE);
+    const last = Math.floor((scroller.scrollTop + scroller.clientHeight - 1) / LINE);
+    // The columns that show, without the one cut at each side.
+    const from = Math.ceil(scroller.scrollLeft / char) + 1;
+    const to = Math.floor((scroller.scrollLeft + scroller.clientWidth) / char) - 2;
+    let missing = 0;
+    for (let row = first; row <= last; row++) {
+      for (let column = from; column <= Math.min(to, WIDTH - 2); column++) {
+        if (!shown.has(row * WIDTH + column)) missing++;
+      }
+    }
+    expect(missing, `at ${left}, ${top}`).toBe(0);
   }
 });
 

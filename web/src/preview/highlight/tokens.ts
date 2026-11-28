@@ -6,6 +6,7 @@ import type { Parser } from "@lezer/common";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { fenceLanguage } from "./languages";
 import type { LanguageId } from "./languages";
+import { JsoncParser } from "./jsonc";
 import { loadMarkdown, loadParser } from "./parsers";
 import type { PlainLanguage } from "./parsers";
 import { SYNTAX_TOKENS, syntaxPrefix } from "./syntax";
@@ -40,72 +41,34 @@ const highlighter = tagHighlighter([
  * `FENCE_LANGUAGES`, in the order of the blocks.
  */
 async function fenceLanguages(text: string): Promise<PlainLanguage[]> {
-  const found = new Set<PlainLanguage>();
+  const fences = new Set<PlainLanguage>();
+  let html = false;
   const tree = (await loadMarkdown(new Map())).parse(text);
   tree.iterate({
     enter: (node) => {
-      if (node.name === "HTMLBlock" || node.name === "HTMLTag") found.add("html");
-      if (node.name !== "CodeInfo" || found.size >= FENCE_LANGUAGES) return;
+      if (node.name === "HTMLBlock" || node.name === "HTMLTag") html = true;
+      if (node.name !== "CodeInfo" || fences.size >= FENCE_LANGUAGES) return;
       const id = fenceLanguage(text.slice(node.from, node.to));
-      if (id !== undefined && id !== "markdown") found.add(id);
+      if (id !== undefined && id !== "markdown") fences.add(id);
     },
   });
-  return [...found];
+  // HTML does not count against the code blocks.
+  return html ? [...fences, "html"] : [...fences];
 }
 
-async function parserOf(language: LanguageId, text: string): Promise<Parser> {
-  if (language !== "markdown") return loadParser(language);
+/** The parser of a language. The JSON parser (also in a Markdown code
+ *  block) adds the comments that it finds to `comments`. */
+async function parserOf(language: LanguageId, text: string, comments: number[]): Promise<Parser> {
+  const withComments = (id: PlainLanguage, parser: Parser) =>
+    id === "json" ? new JsoncParser(parser, comments) : parser;
+  if (language !== "markdown") return withComments(language, await loadParser(language));
   const code = new Map<LanguageId, Parser>();
   for (const id of await fenceLanguages(text)) {
     // A code block whose parser does not load shows plain.
     const parser = await loadParser(id).catch(() => undefined);
-    if (parser !== undefined) code.set(id, parser);
+    if (parser !== undefined) code.set(id, withComments(id, parser));
   }
   return loadMarkdown(code);
-}
-
-/**
- * The comments of a JSON text (JSON with comments: a line comment, or a
- * block comment to its end mark), as start and end pairs, and the text with
- * spaces in their place.
- * The JSON parser has no comments: it would read a commented key as a key.
- */
-export function jsonComments(text: string): { text: string; comments: number[] } {
-  const comments: number[] = [];
-  let at = 0;
-  while (at < text.length) {
-    const code = text.charCodeAt(at);
-    if (code === 0x22) {
-      // A string: to the next quote that no backslash escapes, or the line end.
-      at++;
-      while (at < text.length) {
-        const next = text.charCodeAt(at);
-        if (next === 0x5c) at += 2;
-        else if (next === 0x22 || next === 0x0a) break;
-        else at++;
-      }
-      at++;
-    } else if (code === 0x2f && text.charCodeAt(at + 1) === 0x2f) {
-      const end = text.indexOf("\n", at);
-      comments.push(at, end === -1 ? text.length : end);
-      at = end === -1 ? text.length : end;
-    } else if (code === 0x2f && text.charCodeAt(at + 1) === 0x2a) {
-      const end = text.indexOf("*/", at + 2);
-      comments.push(at, end === -1 ? text.length : end + 2);
-      at = end === -1 ? text.length : end + 2;
-    } else {
-      at++;
-    }
-  }
-  if (comments.length === 0) return { text, comments };
-  let masked = "";
-  let last = 0;
-  for (let index = 0; index < comments.length; index += 2) {
-    const [from, to] = [comments[index]!, comments[index + 1]!];
-    masked += text.slice(last, from) + text.slice(from, to).replace(/[^\r\n]/g, " ");
-    last = to;
-  }
-  return { text: masked + text.slice(last), comments };
 }
 
 /** Thrown to stop `highlightTree` at the token limit. */
@@ -123,14 +86,14 @@ export async function syntaxTokens(
 ): Promise<SyntaxTokens | undefined> {
   const prefix = syntaxPrefix(text, limits.chars);
   const most = limits.tokens ?? SYNTAX_TOKENS;
+  /** The comments of JSON, which the JSON parser has no tokens for. */
+  const comments: number[] = [];
   let parser: Parser;
   try {
-    parser = await parserOf(language, prefix);
+    parser = await parserOf(language, prefix, comments);
   } catch {
     return undefined;
   }
-  const { text: source, comments } =
-    language === "json" ? jsonComments(prefix) : { text: prefix, comments: [] };
   let out = new Uint32Array(3 * 1024);
   let count = 0;
   let covered = prefix.length;
@@ -157,7 +120,16 @@ export async function syntaxTokens(
     }
   };
   try {
-    const tree = parser.parse(source);
+    const tree = parser.parse(prefix);
+    // The code blocks of Markdown parse in any order.
+    const pairs = Array.from({ length: comments.length / 2 }, (_, index) => [
+      comments[2 * index]!,
+      comments[2 * index + 1]!,
+    ]).sort((a, b) => a[0]! - b[0]!);
+    pairs.forEach(([start, end], index) => {
+      comments[2 * index] = start!;
+      comments[2 * index + 1] = end!;
+    });
     highlightTree(tree, highlighter, (from, to, classes) => {
       commentsBefore(from);
       // A token in a styled parent has the classes of both: the inner one,
