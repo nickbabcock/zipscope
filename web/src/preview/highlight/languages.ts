@@ -1,0 +1,166 @@
+// The languages that the preview highlights, and how a name picks one.
+// This file has no DOM code and loads no parser, so the UI can use it to
+// decide if a text needs the highlight worker.
+
+export type LanguageId =
+  | "cpp"
+  | "css"
+  | "go"
+  | "html"
+  | "java"
+  | "javascript"
+  | "json"
+  | "jsx"
+  | "lezer"
+  | "markdown"
+  | "php"
+  | "python"
+  | "rust"
+  | "sass"
+  | "scss"
+  | "tsx"
+  | "typescript"
+  | "xml"
+  | "yaml";
+
+const EXTENSIONS: Record<string, LanguageId> = {
+  // C and C++ share one parser.
+  c: "cpp",
+  h: "cpp",
+  cc: "cpp",
+  cpp: "cpp",
+  cxx: "cpp",
+  "c++": "cpp",
+  hh: "cpp",
+  hpp: "cpp",
+  hxx: "cpp",
+  inl: "cpp",
+  ipp: "cpp",
+  css: "css",
+  go: "go",
+  htm: "html",
+  html: "html",
+  shtml: "html",
+  xhtml: "html",
+  java: "java",
+  cjs: "javascript",
+  js: "javascript",
+  mjs: "javascript",
+  geojson: "json",
+  ipynb: "json",
+  json: "json",
+  jsonc: "json",
+  map: "json",
+  webmanifest: "json",
+  jsx: "jsx",
+  grammar: "lezer",
+  markdown: "markdown",
+  md: "markdown",
+  mdown: "markdown",
+  mkd: "markdown",
+  php: "php",
+  phtml: "php",
+  py: "python",
+  pyi: "python",
+  pyw: "python",
+  rs: "rust",
+  sass: "sass",
+  scss: "scss",
+  tsx: "tsx",
+  cts: "typescript",
+  mts: "typescript",
+  // A binary file named .ts (an MPEG stream) shows as hex: the bytes
+  // decide that before the name picks a language.
+  ts: "typescript",
+  atom: "xml",
+  csproj: "xml",
+  fxml: "xml",
+  gpx: "xml",
+  iml: "xml",
+  kml: "xml",
+  nuspec: "xml",
+  plist: "xml",
+  pom: "xml",
+  props: "xml",
+  resx: "xml",
+  rss: "xml",
+  svg: "xml",
+  targets: "xml",
+  tld: "xml",
+  vbproj: "xml",
+  wsdl: "xml",
+  xaml: "xml",
+  xib: "xml",
+  xml: "xml",
+  xsd: "xml",
+  xsl: "xml",
+  xslt: "xml",
+  xul: "xml",
+  yaml: "yaml",
+  yml: "yaml",
+};
+
+/** Base names that pick a language: a dotfile has no extension. */
+const NAMES: Record<string, LanguageId> = {
+  ".babelrc": "json",
+  ".eslintrc": "json",
+  ".prettierrc": "json",
+  ".swcrc": "json",
+  "composer.lock": "json",
+};
+
+/** The interpreters of a `#!` line. */
+const INTERPRETERS: Record<string, LanguageId> = {
+  bun: "javascript",
+  deno: "typescript",
+  node: "javascript",
+  php: "php",
+  python: "python",
+  python2: "python",
+  python3: "python",
+};
+
+/** The words of a Markdown fence that are not an extension. */
+const FENCES: Record<string, LanguageId> = {
+  golang: "go",
+  javascript: "javascript",
+  python: "python",
+  rust: "rust",
+  typescript: "typescript",
+};
+
+/** The value of an own key of `table`, never of a key of Object. */
+const own = (table: Record<string, LanguageId>, key: string): LanguageId | undefined =>
+  Object.hasOwn(table, key) ? table[key] : undefined;
+
+/**
+ * The language of an entry, from its name, else from a `#!` line at the
+ * start of its text. Undefined when the preview shows the text plain.
+ * A name from the archive can use `\` as the folder separator.
+ */
+export function languageOf(name: string, text: string): LanguageId | undefined {
+  const base = name
+    .slice(Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\")) + 1)
+    .toLowerCase();
+  const named = own(NAMES, base);
+  if (named !== undefined) return named;
+  const dot = base.lastIndexOf(".");
+  if (dot > 0) {
+    const byExtension = own(EXTENSIONS, base.slice(dot + 1));
+    if (byExtension !== undefined) return byExtension;
+  }
+  const shebang = /^#![ \t]*(\S+)(?:[ \t]+(\S+))?/.exec(text.slice(0, 256));
+  if (shebang === null) return undefined;
+  const command = shebang[1]!.slice(shebang[1]!.lastIndexOf("/") + 1);
+  // `#!/usr/bin/env python3` names the interpreter after env.
+  const interpreter = command === "env" ? shebang[2] : command;
+  return interpreter === undefined ? undefined : own(INTERPRETERS, interpreter);
+}
+
+/** The language of the info string of a fenced code block in Markdown,
+ *  from its first word: "rust", "ts title=a.ts" or "{.python}". */
+export function fenceLanguage(info: string): LanguageId | undefined {
+  const word = /^[\s{.]*([\w+#-]+)/.exec(info)?.[1]?.toLowerCase();
+  if (word === undefined) return undefined;
+  return own(FENCES, word) ?? own(EXTENSIONS, word);
+}

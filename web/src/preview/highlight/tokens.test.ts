@@ -1,0 +1,192 @@
+import { describe, expect, test } from "vitest";
+import type { LanguageId } from "./languages";
+import { SYNTAX_CLASSES, syntaxPrefix, syntaxTokens } from "./tokens";
+
+/** The tokens of a text, as "text:class" with no "zs-". */
+async function spans(text: string, language: LanguageId, limits = {}): Promise<string[]> {
+  const result = await syntaxTokens(text, language, limits);
+  if (result === undefined) throw new Error("no tokens");
+  const out: string[] = [];
+  for (let at = 0; at < result.tokens.length; at += 3) {
+    const piece = text.slice(result.tokens[at], result.tokens[at + 1]);
+    out.push(`${piece}:${SYNTAX_CLASSES[result.tokens[at + 2]!]!.slice(3)}`);
+  }
+  return out;
+}
+
+describe("syntaxTokens", () => {
+  test("JSON: keys are names, true and null are literals", async () => {
+    expect(await spans('{"a": true, "b": null, "c": [1.5, "x"]}', "json")).toEqual([
+      '"a":name',
+      "true:literal",
+      '"b":name',
+      "null:literal",
+      '"c":name',
+      "1.5:literal",
+      '"x":string',
+    ]);
+  });
+
+  test("JavaScript", async () => {
+    expect(await spans('import x from "y";\n// note\nconst n = 42;', "javascript")).toEqual([
+      "import:keyword",
+      "from:keyword",
+      '"y":string',
+      "// note:comment",
+      "const:keyword",
+      "42:literal",
+    ]);
+  });
+
+  test("TypeScript and TSX use their dialects", async () => {
+    expect(await spans("let c: A = null as any;", "typescript")).toEqual([
+      "let:keyword",
+      "A:name",
+      "null:literal",
+      "as:keyword",
+      "any:name",
+    ]);
+    expect(await spans("const a = <B c={1} />;", "tsx")).toContain("B:name");
+  });
+
+  test("Java and Rust", async () => {
+    expect(await spans('class Foo extends Bar { String s = "hi"; /* c */ }', "java")).toEqual([
+      "class:keyword",
+      "extends:keyword",
+      "Bar:name",
+      "String:name",
+      '"hi":string',
+      "/* c */:comment",
+    ]);
+    expect(await spans('#[derive(Debug)]\nfn main() { let s = "a"; 0x1F; }', "rust")).toEqual([
+      "#[derive(Debug)]:meta",
+      "fn:keyword",
+      "let:keyword",
+      '"a":string',
+      "0x1F:literal",
+    ]);
+  });
+
+  test("XML", async () => {
+    expect(await spans('<?xml version="1.0"?>\n<!-- c --><r a="1"/>', "xml")).toEqual([
+      '<?xml version="1.0"?>:meta',
+      "<!-- c -->:comment",
+      "r:name",
+      "a:name",
+      '"1":string',
+    ]);
+  });
+
+  test("HTML: scripts are JavaScript or JSON, styles are CSS, a template is plain", async () => {
+    const tokens = await spans(
+      "<script>let a = 1;</script><style>p { color: red; }</style>" +
+        '<script type="application/ld+json">{"k": 2}</script>' +
+        '<script type="text/template">let b = 3;</script>',
+      "html",
+    );
+    expect(tokens).toContain("let:keyword");
+    expect(tokens).toContain("color:name");
+    expect(tokens).toContain('"k":name');
+    expect(tokens).toContain("2:literal");
+    expect(tokens).not.toContain("3:literal");
+  });
+
+  test("Markdown: headings, code, marks and fenced code in its language", async () => {
+    const text =
+      "# Title\n\nSome `code`.\n\n```rust\nfn a() {}\n```\n\n```nothing\nfn b() {}\n```\n";
+    const tokens = await spans(text, "markdown");
+    expect(tokens.slice(0, 2)).toEqual(["#:meta", " Title:keyword"]);
+    expect(tokens).toContain("code:string");
+    // The Rust block has its colors; the block of an unknown language has none.
+    expect(tokens.filter((token) => token === "fn:keyword")).toHaveLength(1);
+  });
+
+  test("PHP: the text around the code is HTML", async () => {
+    const tokens = await spans('<p>hi</p><?php echo "x"; ?>', "php");
+    expect(tokens).toEqual([
+      "p:name",
+      "p:name",
+      "<?php:meta",
+      "echo:keyword",
+      '"x":string',
+      "?>:meta",
+    ]);
+  });
+
+  test("the other parsers load and give tokens", async () => {
+    const samples: [LanguageId, string, string][] = [
+      ["python", "def f():\n    return True  # c", "# c:comment"],
+      ["cpp", "int main() { return 0; }", "return:keyword"],
+      ["go", 'package main\nvar s = "x"', '"x":string'],
+      ["css", ".a { color: #fff; }", "#fff:literal"],
+      ["scss", ".a { .b { color: red; } }", "color:name"],
+      ["sass", ".a\n  color: red", "color:name"],
+      ["yaml", "key: 'two' # c", "key:name"],
+      ["jsx", "const a = <B />;", "B:name"],
+      ["lezer", '@top P { "a" }', "@top:keyword"],
+    ];
+    for (const [language, text, token] of samples) {
+      expect(await spans(text, language), language).toContain(token);
+    }
+  });
+
+  test("offsets are UTF-16 offsets of the text, with surrogate pairs and CRLF", async () => {
+    const text = '﻿{"😀": "é",\r\n "b": 1}';
+    expect(await spans(text, "json")).toEqual(['"😀":name', '"é":string', '"b":name', "1:literal"]);
+  });
+});
+
+describe("limits", () => {
+  test("the prefix ends at a line end", () => {
+    expect(syntaxPrefix("ab\ncd\nef", 7)).toBe("ab\ncd\n");
+    expect(syntaxPrefix("ab\ncd\nef", 6)).toBe("ab\ncd\n");
+    expect(syntaxPrefix("ab\ncd\nef", 5)).toBe("ab\n");
+    expect(syntaxPrefix("abcdef", 4)).toBe("abcd");
+    expect(syntaxPrefix("abc", 4)).toBe("abc");
+  });
+
+  test("only the prefix has tokens", async () => {
+    const text = "[1,\n2,\n3]";
+    const result = await syntaxTokens(text, "json", { chars: 7 });
+    expect(result?.covered).toBe(7);
+    expect(Array.from(result!.tokens)).toEqual([1, 2, 3, 4, 5, 3]);
+  });
+
+  test("the tokens stop at the token limit, and say where", async () => {
+    const result = await syntaxTokens("[1, 2, 3, 4]", "json", { tokens: 2 });
+    expect(result?.tokens.length).toBe(6);
+    expect(result?.covered).toBe(7);
+  });
+});
+
+describe("hostile text", () => {
+  const KiB = 1024;
+  // Each must end with tokens or with undefined, never throw, and stay
+  // within the limits.
+  const cases: [string, LanguageId, string][] = [
+    ["deep JSON arrays", "json", "[".repeat(100_000)],
+    ["deep HTML elements", "html", "<a>".repeat(100_000)],
+    ["deep JavaScript parentheses", "javascript", "(".repeat(100_000)],
+    ["an open block comment", "java", `/*${"x".repeat(512 * KiB)}`],
+    ["an open string", "rust", `"${"\\".repeat(256 * KiB)}`],
+    ["one long Markdown line", "markdown", `${"*a ".repeat(80_000)}\n`],
+    ["many fences", "markdown", "```rust\n```python\n```go\n".repeat(5000)],
+    [
+      "bytes as text",
+      "cpp",
+      String.fromCharCode(...Array.from({ length: 64 * KiB }, (_, i) => (i * 7919) % 256)),
+    ],
+  ];
+  for (const [label, language, text] of cases) {
+    test(label, async () => {
+      const result = await syntaxTokens(text, language, { tokens: 50_000 });
+      if (result !== undefined) {
+        expect(result.tokens.length).toBeLessThanOrEqual(3 * 50_000);
+        expect(result.covered).toBeLessThanOrEqual(text.length);
+        for (let at = 3; at < result.tokens.length; at += 3) {
+          expect(result.tokens[at]!).toBeGreaterThanOrEqual(result.tokens[at - 2]!);
+        }
+      }
+    });
+  }
+});

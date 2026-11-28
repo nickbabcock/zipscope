@@ -4,7 +4,17 @@
 // Text shows only as text nodes; images show only through <img>.
 import * as stylex from "@stylexjs/stylex";
 import { Portal } from "@solidjs/web";
-import { createMemo, createSignal, For, from, Match, onCleanup, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  from,
+  Match,
+  onCleanup,
+  Show,
+  Switch,
+} from "solid-js";
 import { LocalMismatch } from "../contracts";
 import type { EntryCheck } from "../contracts";
 import { exactBytes, formatMethod, formatModified, formatRatio, formatSize } from "../format";
@@ -20,6 +30,9 @@ import { chunkLines, hexDump, lineCount } from "./sniff";
 import { listedTarget } from "./target";
 import type { PreviewTarget } from "./target";
 import { nameLabel, nameText, nameTitle } from "../label";
+import { Highlighter } from "./highlight/client";
+import { languageOf } from "./highlight/languages";
+import { canPaint, paint } from "./highlight/paint";
 
 export interface EntryPreviewProps {
   session: ArchiveSession;
@@ -95,6 +108,10 @@ export function EntryPreview(props: EntryPreviewProps) {
     onCheck: (row, check) => props.onCheck?.(row, check),
     onCrcFailure: (row) => props.onCrcFailure?.(row),
   });
+  /** The worker that parses the text for its syntax colors. It starts on
+   *  the first text with a language, and stays for the next entries. */
+  const highlighter = new Highlighter();
+  onCleanup(() => highlighter.dispose());
 
   /** The target, when its row is listed. */
   const listed = listedTarget(
@@ -338,7 +355,13 @@ export function EntryPreview(props: EntryPreviewProps) {
                     <p {...stylex.attrs(styles.note, styles.pad)}>Loading…</p>
                   </Match>
                   <Match when={textView()}>
-                    {(shown) => <TextLines text={shown().text.text} />}
+                    {(shown) => (
+                      <TextLines
+                        text={shown().text.text}
+                        name={target().name}
+                        highlighter={highlighter}
+                      />
+                    )}
                   </Match>
                   <Match when={hexView()}>
                     {(shown) => <HexView bytes={shown().bytes} view={win()} />}
@@ -415,10 +438,40 @@ const WRAP_LINES = 5000;
  * and the line number stays on the first visual line of its line. The
  * numbers are generated content, so they are not in the text that the user
  * selects.
+ *
+ * The text shows plain at once. When its name gives a language, the worker
+ * parses it, and its syntax colors come after as highlights on the same
+ * text nodes. Each text has its own parse: a new text (after "Load more"),
+ * a new entry or the end of the view drops the colors and the parse of the
+ * text before.
  */
-function TextLines(props: { text: string }) {
+function TextLines(props: { text: string; name: string; highlighter: Highlighter }) {
   const count = () => lineCount(props.text);
   const lines = () => props.text.split(/(?<=\n)/);
+  /** The element with the text nodes, in either form. */
+  let root: HTMLElement | undefined;
+  /** The text and its name. A busy view or a new check gives the same
+   *  text again, which needs no new parse. */
+  const job = createMemo(() => ({ text: props.text, name: props.name }), {
+    equals: (a, b) => a.text === b.text && a.name === b.name,
+  });
+  createEffect(job, ({ text, name }) => {
+    const language = languageOf(name, text);
+    const shown = root;
+    if (language === undefined || shown === undefined || !canPaint(shown)) return;
+    let gone = false;
+    let remove: (() => void) | undefined;
+    void props.highlighter.tokens(text, language).then((result) => {
+      if (gone || result === undefined || !shown.isConnected) return;
+      remove = paint(shown, shown.closest("#preview-content") ?? shown, result.tokens);
+    });
+    return () => {
+      gone = true;
+      remove?.();
+    };
+  });
+  // The view ends: a parse of its text is of no use.
+  onCleanup(() => props.highlighter.stop());
   return (
     <Show
       when={count() <= WRAP_LINES}
@@ -427,7 +480,11 @@ function TextLines(props: { text: string }) {
           <pre aria-hidden="true" {...stylex.attrs(styles.pre, styles.lines)}>
             {Array.from({ length: count() }, (_, line) => line + 1).join("\n")}
           </pre>
-          <pre id="preview-text" {...stylex.attrs(styles.pre, styles.textPre)}>
+          <pre
+            id="preview-text"
+            ref={(element) => (root = element)}
+            {...stylex.attrs(styles.pre, styles.textPre, styles.syntax)}
+          >
             {props.text}
           </pre>
           {/* A 12 px fade at the visible right edge, so a line that goes on
@@ -438,12 +495,13 @@ function TextLines(props: { text: string }) {
     >
       <div
         id="preview-text"
+        ref={(element) => (root = element)}
         data-kind="text"
         style={{ "--line-digits": String(String(count()).length) }}
         {...stylex.attrs(styles.wrapped)}
       >
         {lines().map((line) => (
-          <div {...stylex.attrs(styles.wrappedLine)}>{line}</div>
+          <div {...stylex.attrs(styles.wrappedLine, styles.syntax)}>{line}</div>
         ))}
       </div>
     </Show>
@@ -716,6 +774,16 @@ const styles = stylex.create({
       paddingInlineStart: size.gutter,
       userSelect: "none",
     },
+  },
+  /** The syntax colors, on the elements that hold the text nodes. A
+   *  highlight can set only the color, so the weight of the text stays. */
+  syntax: {
+    "::highlight(zs-comment)": { color: color.inkMuted },
+    "::highlight(zs-keyword)": { color: color.syntaxKeyword },
+    "::highlight(zs-string)": { color: color.syntaxString },
+    "::highlight(zs-literal)": { color: color.syntaxLiteral },
+    "::highlight(zs-name)": { color: color.syntaxName },
+    "::highlight(zs-meta)": { color: color.inkMuted },
   },
   lines: {
     color: color.inkMuted,

@@ -30,9 +30,9 @@ drops a file, the front door changes into the tool. The URL does not change.
 
 ## Color
 
-The palette is warm stone neutrals, one sky-blue action color and three
-health colors, from the Tailwind palette. Each token has a light value and a
-night value.
+The palette is warm stone neutrals, one sky-blue action color, three
+health colors and four syntax colors, from the Tailwind palette. Each token
+has a light value and a night value.
 
 | Role                  | Use                                                                 |
 | --------------------- | ------------------------------------------------------------------- |
@@ -46,11 +46,17 @@ night value.
 | Rule, Rule Strong     | Dividers, and edges that must show at 3:1                           |
 | Ink, Ink Muted        | Text, and secondary text, legends and placeholders                  |
 | Bar                   | Size bars and the entry data of the byte map                        |
+| Syntax                | The tokens of the text preview: keywords, strings, literals, names  |
 
 At night a shadow does not show, so an overlay is one step lighter than the
 ground.
 
 **Neutral elevation.** Size is never encoded by hue. A size bar is neutral.
+
+**Syntax colors.** Only the text preview uses them. Their hues (violet,
+teal, fuchsia, blue) are far from water, forest, warn and crit, so code never
+reads as an action or a health state. Comments and marks are in ink muted. A
+highlight sets only the color: the weight and the style of the text stay.
 
 **One action color.** Water is for actions, links and progress. It is never
 decoration.

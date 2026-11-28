@@ -1,0 +1,54 @@
+import { describe, expect, test } from "vitest";
+import { fenceLanguage, languageOf } from "./languages";
+
+describe("languageOf", () => {
+  test("picks a language by extension, in any case", () => {
+    expect(languageOf("src/Main.JAVA", "")).toBe("java");
+    expect(languageOf("lib/a.rs", "")).toBe("rust");
+    expect(languageOf("web/app.min.js", "")).toBe("javascript");
+    expect(languageOf("pom.xml", "")).toBe("xml");
+    expect(languageOf("docs/README.md", "")).toBe("markdown");
+    expect(languageOf("a.d.ts", "")).toBe("typescript");
+    expect(languageOf("styles/a.sass", "")).toBe("sass");
+    expect(languageOf("styles/a.scss", "")).toBe("scss");
+  });
+
+  test("uses the last folder separator, also a backslash", () => {
+    expect(languageOf("dir.json\\notes", "")).toBeUndefined();
+    expect(languageOf("win\\path\\data.json", "")).toBe("json");
+  });
+
+  test("a dotfile has no extension, but some names pick a language", () => {
+    expect(languageOf("pkg/.babelrc", "")).toBe("json");
+    expect(languageOf("pkg/.json", "")).toBeUndefined();
+    expect(languageOf("pkg/.gitignore", "")).toBeUndefined();
+  });
+
+  test("never takes a key of Object as a language", () => {
+    expect(languageOf("a.constructor", "")).toBeUndefined();
+    expect(languageOf("__proto__", "")).toBeUndefined();
+    expect(languageOf("a.toString", "")).toBeUndefined();
+  });
+
+  test("reads a #! line when the name gives no language", () => {
+    expect(languageOf("bin/tool", "#!/usr/bin/env python3\nprint(1)")).toBe("python");
+    expect(languageOf("bin/tool", "#!/usr/local/bin/node\n")).toBe("javascript");
+    expect(languageOf("bin/tool", "#!/bin/sh\n")).toBeUndefined();
+    expect(languageOf("bin/tool", "plain text")).toBeUndefined();
+    // The name wins.
+    expect(languageOf("bin/tool.rs", "#!/usr/bin/env python3\n")).toBe("rust");
+  });
+});
+
+describe("fenceLanguage", () => {
+  test("reads the first word of the info string", () => {
+    expect(fenceLanguage("rust")).toBe("rust");
+    expect(fenceLanguage("ts title=a.ts")).toBe("typescript");
+    expect(fenceLanguage("{.python}")).toBe("python");
+    expect(fenceLanguage("JSON")).toBe("json");
+    expect(fenceLanguage("c++")).toBe("cpp");
+    expect(fenceLanguage("console")).toBeUndefined();
+    expect(fenceLanguage("")).toBeUndefined();
+    expect(fenceLanguage("constructor")).toBeUndefined();
+  });
+});

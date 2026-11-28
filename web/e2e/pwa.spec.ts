@@ -261,6 +261,36 @@ test("offline, the page and every file of the build come from the cache, cross-o
   await expect(page.locator("#front-door")).toHaveAttribute("data-state", "receiving");
 });
 
+test("offline, the highlight worker and the parsers come from the cache", async ({
+  page,
+  context,
+}) => {
+  const file = test.info().outputPath("syntax.zip");
+  writeFileSync(
+    file,
+    contentZip([
+      { name: "a.json", data: Buffer.from('{"key": true}\n') },
+      { name: "b.md", data: Buffer.from("# Title\n\n```rust\nfn main() {}\n```\n") },
+    ]),
+  );
+  await page.goto("/");
+  await shellReady(page);
+  await context.setOffline(true);
+  await page.reload();
+  await openArchive(page, file);
+  expect((await waitForOutcome(page)).outcome).toBe("complete");
+  const painted = (name: string) =>
+    page.evaluate((highlight) => CSS.highlights.get(highlight)?.size ?? 0, name);
+  await page
+    .locator('#list-viewport [data-part="label"]', { hasText: "a.json" })
+    .first()
+    .dblclick();
+  await expect.poll(() => painted("zs-name")).toBe(1);
+  // Markdown loads the Rust parser for its code block.
+  await page.locator('#list-viewport [data-part="label"]', { hasText: "b.md" }).first().dblclick();
+  await expect.poll(() => painted("zs-keyword")).toBe(2);
+});
+
 test("a new version takes over with no reload, and the next load shows it", async ({
   page,
   context,
