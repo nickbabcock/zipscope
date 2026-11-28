@@ -356,7 +356,13 @@ export async function syntaxTokens(
       // A parser that does not load leaves its part plain.
       const parsers = new Map<PlainLanguage, Parser | undefined>();
       const fences = new Set<PlainLanguage>();
-      for (const [from, to] of markdownChunks(prefix)) {
+      // A window that the deadline stops is shorter: then the parse of its
+      // chunk stops too, and the colors end there.
+      const window = (from: number, to: number) =>
+        parseTime.spend(
+          () => parseUntil(parser, prefix.slice(from, to), undefined, parseTime.deadline()).tree,
+        );
+      for (const [from, to] of markdownChunks(prefix, window)) {
         const chunk = prefix.slice(from, to);
         const { tree, stopped } = parseTime.spend(() =>
           parseUntil(parser, chunk, undefined, parseTime.deadline()),

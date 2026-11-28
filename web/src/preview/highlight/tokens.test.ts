@@ -2,7 +2,8 @@ import { describe, expect, test } from "vitest";
 import type { LanguageId } from "./languages";
 import { SYNTAX_CLASSES, syntaxPrefix } from "./syntax";
 import { commentSpans } from "./jsonc";
-import { CHUNK_CHARS, CHUNK_MOST, markdownChunks } from "./markdown-mode";
+import { markdownParser } from "./markdown";
+import { CHUNK_MOST, markdownChunks } from "./markdown-mode";
 import { syntaxTokens } from "./tokens";
 
 /** The tokens of a text, as "text:class" with no "zs-". */
@@ -485,6 +486,10 @@ describe("order in quotes", () => {
 });
 
 describe("Markdown chunks", () => {
+  const parser = markdownParser("full");
+  const chunksOf = (text: string) => [
+    ...markdownChunks(text, (from, to) => parser.parse(text.slice(from, to))),
+  ];
   /** The chunks follow each other over all of the text. */
   const whole = (text: string, chunks: [number, number][]) => {
     expect(chunks[0]![0]).toBe(0);
@@ -493,90 +498,87 @@ describe("Markdown chunks", () => {
       expect(chunks[index]![0]).toBe(chunks[index - 1]![1]);
     }
   };
+  /** The starts of the lines of the blocks at the top of a parse of all of
+   *  the text. */
+  const blockStarts = (text: string) => {
+    const starts = new Set<number>();
+    for (let node = parser.parse(text).topNode.firstChild; node !== null; node = node.nextSibling) {
+      starts.add(text.lastIndexOf("\n", node.from - 1) + 1);
+    }
+    return starts;
+  };
 
-  test("a chunk ends before a block at the first column, after a blank line", () => {
-    const block = `${"word ".repeat(100)}\n\n`;
-    const text = block.repeat(40);
-    const chunks = markdownChunks(text);
+  test("a chunk ends where the parser starts a block", () => {
+    const blocks = [
+      "# Heading\n",
+      "A paragraph with `code` and [a link](x).\nIt goes on.\n",
+      "- an item\n- another\n  - nested\n",
+      "> a quote\n> more\n",
+      "```js\nlet a = 1;\n\n# not a heading\n```\n",
+      "<div>\nraw\r\n\r\n# not a heading\n</div>\n",
+      "<![CDATA[\n\n# not a heading\n]]>\n",
+      '~~~py\n"""\n> ~~~\n    ~~~\n\n# not a heading\n"""\n~~~\n',
+      "| a | b |\n| - | - |\n| 1 | 2 |\n",
+      "    indented code\n",
+    ];
+    const text = Array.from({ length: 2000 }, (_, index) => blocks[index % blocks.length]).join(
+      "\n",
+    );
+    const chunks = chunksOf(text);
     whole(text, chunks);
-    for (const [from, to] of chunks.slice(0, -1)) {
-      expect(to - from).toBeGreaterThanOrEqual(CHUNK_CHARS);
-      expect(to % block.length).toBe(0);
-    }
-    // An indented line goes on with the block before it (a list item).
-    const list = `- a\n\n${"  more\n\n".repeat(1000)}`;
-    expect(
-      markdownChunks(list).every(
-        ([from]) => from === 0 || list[from - 2] !== "\n" || list[from] !== " ",
-      ),
-    ).toBe(true);
-  });
-
-  test("a chunk does not end in fenced code in a quote or a list item", () => {
-    const lines = (prefix: string) => `${prefix}x\n`.repeat(5000);
-    for (const text of [
-      `> \`\`\`js\n${lines("> ")}> \`\`\`\n\nafter\n`,
-      `- \`\`\`js\n${lines("  ")}  \`\`\`\n\nafter\n`,
-    ]) {
-      const chunks = markdownChunks(text);
-      whole(text, chunks);
-      expect(chunks[0]![1]).toBeGreaterThanOrEqual(text.indexOf("after") - 1);
-    }
-    // The end of the quote ends its code: the text after it is cut.
-    const ended = `> \`\`\`\n> x\n\n${"y\n".repeat(20_000)}`;
-    expect(markdownChunks(ended).length).toBeGreaterThan(1);
-  });
-
-  test("a chunk does not end in fenced code or raw HTML", () => {
-    const code = "x\n\ny\n".repeat(5000);
-    for (const [open, close] of [
-      ["```js\n", "```\n"],
-      ["~~~\n", "~~~~\n"],
-      ["<script>\n", "</script>\n"],
-      ["<!--\n", "-->\n"],
-    ] as const) {
-      const text = `${open}${code}${close}\nafter\n`;
-      const chunks = markdownChunks(text);
-      whole(text, chunks);
-      expect(chunks[0]![1]).toBeGreaterThanOrEqual(text.indexOf("after") - 1);
-    }
-    // A fence of ``` with a ` in its info string opens nothing.
-    const notFence = `\`\`\` a\`b\n${"x\n".repeat(20_000)}`;
-    expect(markdownChunks(notFence).length).toBeGreaterThan(1);
-  });
-
-  test("a block or a line over the most is cut, not between a surrogate pair", () => {
-    const paragraph = "[a] ".repeat(60_000);
-    const chunks = markdownChunks(paragraph);
-    whole(paragraph, chunks);
+    expect(chunks.length).toBeGreaterThan(3);
+    const starts = blockStarts(text);
+    for (const [from] of chunks.slice(1)) expect(starts.has(from), `cut at ${from}`).toBe(true);
     for (const [from, to] of chunks) expect(to - from).toBeLessThanOrEqual(CHUNK_MOST);
-    const emoji = "😀".repeat(20_000);
-    for (const [from] of markdownChunks(emoji)) expect(from % 2).toBe(0);
   });
 
-  test("a chunk ends as the parser has the blocks", () => {
-    const pad = (count: number) => `${"word ".repeat(count)}\n\n`;
-    // A line feed with a carriage return: the fence closes.
-    const crlf = `\`\`\`\r\nx\r\n\`\`\`\r\n\r\n${pad(2000)}${pad(2000)}`;
-    expect(markdownChunks(crlf).length).toBeGreaterThan(1);
-    // A quote mark in fenced code out of a quote is code.
-    const quoted = `~~~py\n"""\n> ~~~\n\n${pad(1000)}# not a heading\n"""\n~~~\n`;
-    expect(markdownChunks(quoted)).toEqual([[0, quoted.length]]);
-    // A line of no-break spaces is not blank.
-    const nbsp = `${pad(900)}\`a\n\u00a0\nb\`\n`;
-    expect(markdownChunks(nbsp).map(([from]) => from)).not.toContain(nbsp.indexOf("b`"));
-    // CDATA goes on over blank lines.
-    const cdata = `<![CDATA[\n${pad(1000)}# not a heading\n]]>\n`;
-    expect(markdownChunks(cdata)).toEqual([[0, cdata.length]]);
+  test("code and raw HTML longer than a chunk are not cut, also in quotes and lists", () => {
+    const code = (prefix: string) => `${prefix}let x = 1;\n`.repeat(3000);
+    for (const text of [
+      `\`\`\`js\r\n${code("")}\`\`\`\r\n\nafter\n`,
+      `> \`\`\`js\n${code("> ")}> \`\`\`\n\nafter\n`,
+      `- a\n\n  \`\`\`js\n${code("  ")}  \`\`\`\n\nafter\n`,
+      `- > \`\`\`js\n${code("  > ")}  > \`\`\`\n\nafter\n`,
+      `- a\n  - b\n\n    \`\`\`js\n${code("    ")}    \`\`\`\n\nafter\n`,
+      `<script>${"let x = 1; ".repeat(2000)}</script>\n\nafter\n`,
+      `- <script>${"let x = 1; ".repeat(2000)}</script>\n\nafter\n`,
+    ]) {
+      const chunks = chunksOf(text);
+      whole(text, chunks);
+      expect(chunks[0]![1], text.slice(0, 12)).toBeGreaterThanOrEqual(text.indexOf("after") - 1);
+    }
   });
 
-  test("code that a chunk would cut keeps its colors", async () => {
-    // A fence in a nested list item, with an indent of 4.
+  test("code longer than a chunk keeps its colors", async () => {
     const nested = `- a\n  - b\n\n    \`\`\`js\n${"    let x = 1;\n".repeat(1500)}    const tail = 42;\n    \`\`\`\n`;
     expect(await spans(nested, "markdown", { ms: 60_000 })).toContain("const:keyword");
-    // A script on one line, longer than a chunk.
-    const script = `<script>${"let x = 1; ".repeat(1600)}const tail = 42;</script>\n`;
+    const script = `- <script>${"let x = 1; ".repeat(1600)}const tail = 42;</script>\n`;
     expect(await spans(script, "markdown", { ms: 60_000 })).toContain("const:keyword");
+  });
+
+  test("a fence that its list item or quote ends does not go on", () => {
+    const after = `# Real heading\n\n${"word ".repeat(4000)}\n`;
+    for (const text of [
+      `- Example\n\n  \`\`\`js\n  let a = 1;\n${after}`,
+      `> \`\`\`\n> x\n${after}`,
+    ]) {
+      const chunks = chunksOf(text);
+      whole(text, chunks);
+      expect(chunks.length).toBeGreaterThan(1);
+    }
+  });
+
+  test("a list too long ends before its last item, other text at a line", () => {
+    const list = "- an item with words\n".repeat(2000);
+    const chunks = chunksOf(list);
+    whole(list, chunks);
+    for (const [from] of chunks.slice(1)) expect(list.slice(from, from + 2)).toBe("- ");
+    const paragraph = "[a] ".repeat(60_000);
+    const cut = chunksOf(paragraph);
+    whole(paragraph, cut);
+    for (const [from, to] of cut) expect(to - from).toBeLessThanOrEqual(CHUNK_MOST);
+    const emoji = "😀".repeat(20_000);
+    for (const [from] of chunksOf(emoji)) expect(from % 2).toBe(0);
   });
 
   // Each of these takes time in n * n in one block: with chunks, the whole

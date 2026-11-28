@@ -4,34 +4,66 @@
 // take time in n * n in their size: the links of a paragraph with many
 // brackets, emphasis marks with no match, a reference title with no end
 // (a paragraph of 64 000 `[a]` takes minutes). The time limit cannot stop
-// a step, so a text parses in chunks of about 4 KiB, from the start of a
-// block, and no chunk is over 16 KiB: a block that is larger parses in
-// parts, which can change the colors where it is cut. The time limit is
-// checked between the chunks.
+// a step, so a text parses in chunks of at most `CHUNK_MOST`, and the time
+// limit is checked between them.
+//
+// The parser itself finds where a chunk ends: it parses a window of
+// `CHUNK_MOST` from the start of the chunk, and the chunk ends where the
+// last block of the window starts, which the next window parses again
+// from its start. A window of one block: fenced code, indented code and
+// raw HTML (whose parse is linear), also as the last block of quotes and
+// list items, end where the rules of Markdown end them, so they are not
+// cut; a list or a quote ends before its last item; any other block is
+// cut at a line, which can change the colors there.
+import type { SyntaxNode, Tree } from "@lezer/common";
 
 /** The Markdown parsers: all, or without any inline syntax (a retry, after
  *  a parse that ran out of the time of the UI). */
 export type MarkdownMode = "full" | "minimal";
 
-/** The size of a chunk where a block can start a new one. */
-export const CHUNK_CHARS = 4096;
-/** The most characters of a chunk, but in fenced code or raw HTML, whose
- *  parse is linear. */
+/** The most characters of a chunk, but for one block of code or raw HTML,
+ *  and of a window. */
 export const CHUNK_MOST = 16_384;
-/** The most characters of a chunk in a fence with an indent of 4 or more:
- *  it is a fence in a list item, or a line of an indented code block that
- *  only looks like one, which must not keep the rest of the text in one
- *  chunk. */
-export const CHUNK_CODE_MOST = 65_536;
 
-/** A fence that opens a code block: three or more ` (with no ` in its
- *  info string) or ~. */
-const OPEN_FENCE = /^ *(`{3,}(?=[^`]*$)|~{3,})/;
-/** A list marker and its spaces: the text after it is the item. */
-const LIST_MARKER = /^ *(?:[-*+]|\d{1,9}[.)]) +/;
-/** Raw HTML that goes on to its end mark, also over blank lines, and that
- *  mark: script, pre, style and textarea, a comment, a processing
- *  instruction, CDATA, and a declaration. */
+/** The blocks whose parse is linear: not cut. */
+const LINEAR = new Set([
+  "FencedCode",
+  "CodeBlock",
+  "HTMLBlock",
+  "CommentBlock",
+  "ProcessingInstructionBlock",
+]);
+/** The blocks that end before their last item when they are too long. */
+const CONTAINERS = new Set(["BulletList", "OrderedList", "Blockquote"]);
+/** The marks of a container, which are not items. */
+const MARKS = new Set(["QuoteMark", "ListMark"]);
+
+/** The blocks in a node (the top of a tree, or a container). */
+function blocksIn(node: SyntaxNode): SyntaxNode[] {
+  const blocks: SyntaxNode[] = [];
+  for (let child = node.firstChild; child !== null; child = child.nextSibling) {
+    if (!MARKS.has(child.name)) blocks.push(child);
+  }
+  return blocks;
+}
+
+/** The lines of a text from `from` on: each with its start, its end (after
+ *  its line feed) and its text (with a carriage return, as the parser has
+ *  it). */
+function* linesFrom(
+  text: string,
+  from: number,
+): Generator<{ start: number; end: number; line: string }> {
+  for (let start = from; start < text.length;) {
+    const feed = text.indexOf("\n", start);
+    const end = feed === -1 ? text.length : feed + 1;
+    yield { start, end, line: text.slice(start, feed === -1 ? text.length : feed) };
+    start = end;
+  }
+}
+
+/** Raw HTML that ends on a line with a mark: script, pre, style and
+ *  textarea, a comment, a processing instruction, CDATA, a declaration. */
 const RAW: [RegExp, (open: RegExpExecArray) => string][] = [
   [/^ {0,3}<(script|pre|style|textarea)(?:[\s>]|$)/i, (open) => `</${open[1]!.toLowerCase()}>`],
   [/^ {0,3}<!--/, () => "-->"],
@@ -39,69 +71,120 @@ const RAW: [RegExp, (open: RegExpExecArray) => string][] = [
   [/^ {0,3}<!\[CDATA\[/, () => "]]>"],
   [/^ {0,3}<![a-z]/i, () => ">"],
 ];
-/** A blank line, as Markdown has it: spaces and tabs only. */
-const BLANK = /^[ \t]*$/;
 
-/** The count of the quote marks at the start of a line, and the rest. */
-function unquote(line: string): { depth: number; rest: string } {
-  let depth = 0;
-  let rest = line;
-  for (let mark = /^ {0,3}> ?/.exec(rest); mark !== null; mark = /^ {0,3}> ?/.exec(rest)) {
-    depth++;
-    rest = rest.slice(mark[0].length);
+/** The text of a line in the containers of a block (quotes and list
+ *  items), or undefined when the line is out of them. */
+type Inner = (line: string) => string | undefined;
+
+/**
+ * The end of a block of code or raw HTML that starts at `from`, by the
+ * rules of Markdown: after the closing fence (or at the end of the text),
+ * before the first line with less indent than indented code, after the
+ * line with the end mark of raw HTML, or before the blank line that ends
+ * other HTML. `inner` gives the text of each later line in the containers
+ * of the block; a line out of them ends it.
+ */
+function linearEnd(name: string, text: string, from: number, inner: Inner): number {
+  const lines = (function* () {
+    const all = linesFrom(text, from);
+    yield all.next().value!;
+    for (const line of all) {
+      const rest = inner(line.line);
+      if (rest === undefined) {
+        yield { ...line, line: "", out: true };
+        return;
+      }
+      yield { ...line, line: rest, out: false };
+    }
+  })();
+  const first = lines.next().value!;
+  if (name === "FencedCode") {
+    const fence = /^ {0,3}(`{3,}|~{3,})/.exec(first.line)![1]!;
+    const close = new RegExp(`^ {0,3}\\${fence[0]}{${fence.length},}[ \\t\\r]*$`);
+    for (const { start, end, line, out } of lines) {
+      if (out) return start;
+      if (close.test(line)) return end;
+    }
+    return text.length;
   }
-  return { depth, rest };
-}
-
-/** The spaces at the start of a line. */
-const indentOf = (line: string) => /^ */.exec(line)![0].length;
-
-/** A code block or raw HTML that is open: it ends on a line for which
- *  `closes` is true, or a chunk can end in it once it has `most`. */
-type Open = { closes: (line: string) => boolean; most: number };
-
-/** The raw HTML that a line (after its quote marks) starts: the end mark,
- *  and where the search for it starts. */
-function rawOf(rest: string): { mark: string; from: number } | undefined {
+  if (name === "CodeBlock") {
+    for (const { start, line, out } of lines) {
+      if (out || !/^(?: {4}| {0,3}\t|[ \t]*$)/.test(line)) return start;
+    }
+    return text.length;
+  }
   for (const [open, mark] of RAW) {
-    const found = open.exec(rest);
-    if (found !== null) return { mark: mark(found), from: found[0].length };
+    const found = open.exec(first.line);
+    if (found === null) continue;
+    const end = mark(found);
+    if (first.line.toLowerCase().includes(end, found[0].length)) return first.end;
+    for (const { start, end: after, line, out } of lines) {
+      if (out) return start;
+      if (line.toLowerCase().includes(end)) return after;
+    }
+    return text.length;
   }
-  return undefined;
+  // Other HTML ends at a blank line.
+  for (const { start, line, out } of lines) if (out || /^[ \t]*$/.test(line)) return start;
+  return text.length;
 }
 
-/** The code block or raw HTML that a line opens, or undefined. */
-function openerOf(line: string): Open | undefined {
-  const { depth, rest: quoted } = unquote(line);
-  const marker = LIST_MARKER.exec(quoted)?.[0] ?? "";
-  const rest = quoted.slice(marker.length);
-  const fence = OPEN_FENCE.exec(rest)?.[1];
-  if (fence !== undefined) {
-    // In a list item, the code is in the item: a line with less indent
-    // ends the item and the code.
-    const item = marker.length;
-    const close = new RegExp(`^ *\\${fence[0]}{${fence.length},}[ \t]*$`);
-    return {
-      most: marker === "" && indentOf(rest) >= 4 ? CHUNK_CODE_MOST : Infinity,
-      closes: (next) => {
-        const { depth: nextDepth, rest: nextRest } = unquote(next);
-        // The end of the quote ends the code in it. A quote mark in the
-        // code of a block out of a quote is code.
-        if (nextDepth < depth) return true;
-        if (nextDepth > depth) return false;
-        if (item > 0 && !BLANK.test(nextRest) && indentOf(nextRest) < item) return true;
-        return close.test(nextRest);
-      },
-    };
-  }
-  const raw = rawOf(rest);
-  // The mark can be on the same line.
-  if (raw === undefined || rest.toLowerCase().includes(raw.mark, raw.from)) return undefined;
-  return {
-    closes: (next) => unquote(next).depth < depth || next.toLowerCase().includes(raw.mark),
-    most: Infinity,
+/** The text of a line in a quote: after its quote mark. */
+const inQuote: Inner = (line) => {
+  const mark = /^ {0,3}> ?/.exec(line);
+  return mark === null ? undefined : line.slice(mark[0].length);
+};
+
+/** The text of a line in a list item whose text starts at `width`: a blank
+ *  line, or a line with that indent. */
+const inItem =
+  (width: number): Inner =>
+  (line) => {
+    if (/^[ \t]*$/.test(line)) return "";
+    return /^ */.exec(line)![0].length >= width ? line.slice(width) : undefined;
   };
+
+/**
+ * The end of a block of code or raw HTML that is the last block of the
+ * quotes and list items of `node` (a block at the top level), or undefined
+ * when its last block is other text.
+ */
+function codeEnd(node: SyntaxNode, text: string, start: number): number | undefined {
+  const inners: Inner[] = [];
+  const inside: Inner = (line) => {
+    let rest: string | undefined = line;
+    for (const inner of inners) {
+      rest = inner(rest);
+      if (rest === undefined) return undefined;
+    }
+    return rest;
+  };
+  let current = node;
+  while (!LINEAR.has(current.name)) {
+    if (current.name === "Blockquote") {
+      inners.push(inQuote);
+    } else if (current.name === "ListItem") {
+      // The text of the item starts after its mark and 1 to 4 spaces.
+      const at = start + current.from;
+      const line = inside(
+        text.slice(lineStart(text, at), text.indexOf("\n", at) + 1 || text.length),
+      );
+      const marker = line === undefined ? null : /^( *(?:[-*+]|\d{1,9}[.)]))( *)/.exec(line);
+      if (marker === null) return undefined;
+      const spaces = marker[2]!.length;
+      inners.push(inItem(marker[1]!.length + (spaces >= 1 && spaces <= 4 ? spaces : 1)));
+    } else if (current.name !== "BulletList" && current.name !== "OrderedList") {
+      return undefined;
+    }
+    const last = blocksIn(current).at(-1);
+    if (last === undefined) return undefined;
+    current = last;
+  }
+  return linearEnd(current.name, text, start + current.from, inside);
 }
+
+/** The start of the line of `at`. */
+const lineStart = (text: string, at: number) => text.lastIndexOf("\n", at - 1) + 1;
 
 /** The end of a cut at `at`, or before it when that would split a
  *  surrogate pair. */
@@ -110,56 +193,44 @@ function cutAt(text: string, at: number): number {
   return code >= 0xd800 && code <= 0xdbff ? at - 1 : at;
 }
 
+/** Where the chunk that starts at `start` ends, from the tree of the window
+ *  from `start` to `end`. */
+function chunkEnd(tree: Tree, text: string, start: number, end: number): number {
+  const top = blocksIn(tree.topNode);
+  // The last block can go on after the window: the next chunk starts with
+  // it.
+  const last = top.at(-1);
+  if (top.length >= 2) {
+    const next = lineStart(text, start + last!.from);
+    if (next > start) return next;
+  }
+  if (last !== undefined) {
+    const code = codeEnd(last, text, start);
+    if (code !== undefined && code > start) return code;
+  }
+  if (last !== undefined && CONTAINERS.has(last.name)) {
+    const items = blocksIn(last);
+    const item = lineStart(text, start + (items.at(-1)?.from ?? 0));
+    if (items.length >= 2 && item > start) return item;
+  }
+  // One block, too long: it is cut at a line, or in a long line.
+  const line = lineStart(text, end);
+  return line > start ? line : cutAt(text, end);
+}
+
 /**
  * The chunks of a Markdown text, as [from, to] pairs that follow each
- * other. A chunk ends before a line that starts at its first column after a
- * blank line, once it has `CHUNK_CHARS`; or anywhere past `CHUNK_MOST`. A
- * chunk does not end in fenced code or raw HTML (also a line of it), whose
- * parse is linear, but for a fence with an indent of 4 or more past
- * `CHUNK_CODE_MOST`.
+ * other. `parse` parses the window from `from` to `to` of the text.
  */
-export function markdownChunks(text: string): [number, number][] {
-  const chunks: [number, number][] = [];
+export function* markdownChunks(
+  text: string,
+  parse: (from: number, to: number) => Tree,
+): Generator<[number, number]> {
   let start = 0;
-  /** The code block or raw HTML that is open. */
-  let open: Open | undefined;
-  let blank = false;
-  let at = 0;
-  const cut = (to: number) => {
-    chunks.push([start, to]);
+  while (start < text.length) {
+    const end = Math.min(text.length, start + CHUNK_MOST);
+    const to = end === text.length ? end : chunkEnd(parse(start, end), text, start, end);
+    yield [start, to];
     start = to;
-  };
-  while (at < text.length) {
-    const feed = text.indexOf("\n", at);
-    const end = feed === -1 ? text.length : feed + 1;
-    // A carriage return before the line feed is not part of the line.
-    const line = text.slice(at, feed === -1 ? text.length : feed).replace(/\r$/, "");
-    // A fence that may be none is cut as other text once it is long.
-    if (open !== undefined && at - start >= open.most) open = undefined;
-    if (open === undefined && at > start) {
-      const size = at - start;
-      if ((blank && !BLANK.test(line[0] ?? "") && size >= CHUNK_CHARS) || size >= CHUNK_MOST)
-        cut(at);
-    }
-    if (open !== undefined && open.closes(line)) {
-      // A closing fence ends the code. A line that ends it otherwise (the
-      // end of its quote or of its list item) is a line of its own, which
-      // can open another block.
-      const fence = /^ *(?:`{3,}|~{3,})[ \t]*$/.test(unquote(line).rest);
-      open = fence || BLANK.test(line) ? undefined : openerOf(line);
-    } else if (open === undefined) {
-      open = openerOf(line);
-      // A line that goes past the most starts a chunk, and a line longer
-      // than the most is cut too, but not a line that opens code or that is
-      // raw HTML, up to `CHUNK_CODE_MOST`.
-      if (end - start > CHUNK_MOST && at > start) cut(at);
-      // A line of raw HTML parses in linear time: it is not cut.
-      const most = open?.most ?? (rawOf(unquote(line).rest) !== undefined ? Infinity : CHUNK_MOST);
-      while (end - start > most) cut(cutAt(text, start + most));
-    }
-    blank = BLANK.test(line);
-    at = end;
   }
-  if (start < text.length || chunks.length === 0) chunks.push([start, text.length]);
-  return chunks;
 }
