@@ -689,6 +689,26 @@ describe("Markdown chunks", () => {
     expect(await spans(text, "markdown", { ms: 60_000 })).toContain("const:keyword");
   });
 
+  test("a table after a list with a long line in its code keeps where the list ends", async () => {
+    const text = `- a\n  - b\n\n    \`\`\`js\n    ${"let x = 1; ".repeat(2000)}\n    \`\`\`\n\n    \`\`\`js\n    const tail = 42;\n    \`\`\`\n\n    prose\n| a | b |\n| - | - |\n${"| 1 | 2 |\n".repeat(2000)}`;
+    expect(await spans(text, "markdown", { ms: 60_000 })).toContain("const:keyword");
+  });
+
+  test("a reference title with no end after long code does not stall the window", async () => {
+    const text = `\`\`\`text\n${"line of text\n".repeat(40_000)}\`\`\`\n[ref]: /dest "open\n${"line\n".repeat(90_000)}\n# Title\n`;
+    const started = performance.now();
+    const result = await syntaxTokens(text, "markdown", { chars: text.length });
+    // The time is the defect here, with a large margin.
+    expect(performance.now() - started).toBeLessThan(10_000);
+    expect(result).toBeDefined();
+  });
+
+  test("a cut in a paragraph at the top does not cut a fence that the text ends in", async () => {
+    // As the first read of a long entry: the closing fence is past it.
+    const text = `${"words in a long paragraph\n".repeat(700)}\n  \`\`\`js\n${"  let x = 1;\n".repeat(1500)}  const tail = 42;\n`;
+    expect(await spans(text, "markdown", { ms: 60_000 })).toContain("const:keyword");
+  });
+
   test("a long line after long code does not slow the window that grows over it", async () => {
     const text = `- a\n\n  \`\`\`js\n${"  let x = 1;\n".repeat(1500)}  \`\`\`\n\n  words\n  |\n  ${" ".repeat(96 * 1024)}x\n`;
     const started = performance.now();

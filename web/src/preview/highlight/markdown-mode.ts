@@ -95,18 +95,23 @@ function structureOf(tree: Tree, text: string, start: number) {
 }
 
 /** Parses the structure of a window of a text: `long` for a window that
- *  grows over long code and has a line over `CHUNK_MOST`, whose parse
- *  must not take time in n * n on that line. */
+ *  grows over long code, which is not bounded, so its parse must be linear
+ *  (no link references and no tables). */
 export type StructureParse = (from: number, to: number, long: boolean) => Tree;
 
-/** True when a line of `text` from `from` to `to` is over `CHUNK_MOST`. */
-function hasLongLine(text: string, from: number, to: number): boolean {
-  for (let at = from; at < to;) {
-    const next = nextLine(text, at);
-    if (next - at > CHUNK_MOST) return true;
-    at = next;
+/** The first line from `from` to `to` that starts at the first column (no
+ *  space), out of `code`: a block that ends any list item before it. */
+function firstColumn(
+  text: string,
+  from: number,
+  to: number,
+  code: readonly [number, number][],
+): number | undefined {
+  for (let at = from; at < to; at = nextLine(text, at)) {
+    const inCode = code.some(([start, end]) => start <= at && at < end);
+    if (/[^ \t\r\n]/.test(text[at] ?? "") && !inCode) return at;
   }
-  return false;
+  return undefined;
 }
 
 /** Where the chunk that starts at `start` ends. */
@@ -122,8 +127,8 @@ function chunkEnd(
     const reach = Math.min(text.length, start + size);
     const end =
       reach === text.length ? reach : Math.max(lineStart(text, reach), nextLine(text, start));
-    const long = size > CHUNK_MOST && hasLongLine(text, start, end);
-    const { starts, code } = structureOf(parse(start, end, long), text, start);
+    const tree = parse(start, end, size > CHUNK_MOST);
+    const { starts, code } = structureOf(tree, text, start);
     // The last start at most `CHUNK_MOST` on.
     const within = starts.filter((at) => at <= most).at(-1);
     if (within !== undefined) return { to: within, cut: false };
@@ -138,7 +143,19 @@ function chunkEnd(
     const inCode = code.find(
       (node) => start + node.from < cut && (start + node.to > cut || open(node)),
     );
-    if (inCode === undefined) return { to: cut, cut: true };
+    // A cut in a list item can take the next chunks out of it. The cut can
+    // be at the end of the window: the node before it holds it.
+    const inItem = () => {
+      for (
+        let node: SyntaxNode | null = tree.resolveInner(cut - start - 1, -1);
+        node;
+        node = node.parent
+      ) {
+        if (node.name === "ListItem") return true;
+      }
+      return false;
+    };
+    if (inCode === undefined) return { to: cut, cut: inItem() };
     // After a cut in a block, the chunk can start out of the containers of
     // code that is in it, and read a fence that does not close for them (an
     // indent of 4): such a fence with no end, that goes on to the end of the
@@ -154,10 +171,16 @@ function chunkEnd(
     }
     const after = nextLine(text, start + inCode.to);
     if (!open(inCode)) {
-      // The next start after the code (or the end of the text), so the text
-      // after the code in its containers stays in them; or the line after
-      // the code, when more than `CHUNK_MOST` comes between.
-      const next = starts.find((at) => at >= after) ?? (end === text.length ? end : undefined);
+      // The next start after the code, or line at the first column (which
+      // the linear parse can read as more of a list, as a table that it does
+      // not know), or the end of the text: the text after the code in its
+      // containers stays in them. Or the line after the code, when more than
+      // `CHUNK_MOST` comes between.
+      const spans = code.map((node): [number, number] => [start + node.from, start + node.to]);
+      const next =
+        [starts.find((at) => at >= after), firstColumn(text, after, end, spans)]
+          .filter((at) => at !== undefined)
+          .sort((a, b) => a - b)[0] ?? (end === text.length ? end : undefined);
       // The window grows until it shows `CHUNK_MOST` after the code.
       if (next === undefined && end < after + CHUNK_MOST) continue;
       return { to: next !== undefined && next - after <= CHUNK_MOST ? next : after, cut: false };

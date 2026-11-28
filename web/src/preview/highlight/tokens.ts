@@ -358,9 +358,9 @@ export async function syntaxTokens(
       const fences = new Set<PlainLanguage>();
       // The structure of a window. One that the deadline stops is shorter:
       // then the parse of its chunk stops too, and the colors end there.
-      // A window keeps the link references and the tables, whose parse can
-      // be slow only in a long window with a long line: there a parser of
-      // the structure alone gives where the code ends.
+      // A window of a chunk keeps the link references and the tables, which
+      // take time in n * n only in a long window: a window that grows over
+      // long code has a parser of the structure alone.
       const structure = await loadMarkdown("minimal");
       const outline = await loadMarkdown("structure");
       const window = (from: number, to: number, long: boolean) =>
