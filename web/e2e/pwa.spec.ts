@@ -10,6 +10,7 @@ import type { Page } from "@playwright/test";
 import { lifecycle } from "../src/lifecycle/strings.ts";
 import { contentZip } from "./content-zip";
 import { openArchive, waitForOutcome } from "./listing";
+import { previewEntry } from "./preview-page";
 
 test.use({ serviceWorkers: "allow" });
 
@@ -259,6 +260,33 @@ test("offline, the page and every file of the build come from the cache, cross-o
   // cache too, so a file launch works offline.
   expect((await page.goto("/?launch"))?.fromServiceWorker()).toBe(true);
   await expect(page.locator("#front-door")).toHaveAttribute("data-state", "receiving");
+});
+
+test("offline, the highlight worker and the parsers come from the cache", async ({
+  page,
+  context,
+}) => {
+  const file = test.info().outputPath("syntax.zip");
+  writeFileSync(
+    file,
+    contentZip([
+      { name: "a.json", data: Buffer.from('{"key": true}\n') },
+      { name: "b.md", data: Buffer.from("# Title\n\n```rust\nfn main() {}\n```\n") },
+    ]),
+  );
+  await page.goto("/");
+  await shellReady(page);
+  await context.setOffline(true);
+  await page.reload();
+  await openArchive(page, file);
+  expect((await waitForOutcome(page)).outcome).toBe("complete");
+  const painted = (name: string) =>
+    page.evaluate((highlight) => CSS.highlights.get(highlight)?.size ?? 0, name);
+  await previewEntry(page, "a.json");
+  await expect.poll(() => painted("zs-name")).toBe(1);
+  // Markdown loads the Rust parser for its code block.
+  await previewEntry(page, "b.md");
+  await expect.poll(() => painted("zs-keyword")).toBe(2);
 });
 
 test("a new version takes over with no reload, and the next load shows it", async ({

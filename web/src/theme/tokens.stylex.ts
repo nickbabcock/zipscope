@@ -46,6 +46,18 @@ export const color = stylex.defineVars({
    *  (60% red-950 and 40% stone-950, mixed in OKLab). */
   crit: { default: "#c10007", [NIGHT]: "#ff6467" },
   critBg: { default: "#fef2f2", [NIGHT]: "#2e0c0a" },
+  /** The syntax colors of the text preview, away from the hues of water,
+   *  forest, warn and crit. Each is at least 4.5:1 on the ground and on
+   *  the text selection (28% water on the ground; the lowest: violet-700,
+   *  4.8:1). Comments and marks use ink muted. Keywords and headings:
+   *  violet-700, violet-300. */
+  syntaxKeyword: { default: "#7008e7", [NIGHT]: "#c4b4ff" },
+  /** Strings: teal-800, teal-300. */
+  syntaxString: { default: "#005f5a", [NIGHT]: "#46ecd5" },
+  /** Numbers, booleans and null: fuchsia-800, fuchsia-300. */
+  syntaxLiteral: { default: "#8a0194", [NIGHT]: "#f4a8ff" },
+  /** Types, tags, attributes and keys: blue-800, blue-300. */
+  syntaxName: { default: "#193cb8", [NIGHT]: "#8ec5ff" },
   /** Size bars: stone-500 on stone-200, stone-500 on stone-800. */
   bar: { default: "#79716b", [NIGHT]: "#79716b" },
   barTrack: { default: "#e7e5e4", [NIGHT]: "#292524" },

@@ -24,6 +24,7 @@
   "exclude": [
     "src/parse/worker.ts",
     "src/read/worker.ts",
+    "src/preview/highlight/worker.ts",
     "src/sw.ts",
     "src/write/encoder.ts",
     "src/write/lead.ts",
