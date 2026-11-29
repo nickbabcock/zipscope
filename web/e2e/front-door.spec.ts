@@ -794,7 +794,7 @@ test("the sample still extracts after its worker stopped", async ({ page }) => {
   expect((await waitForOutcome(page)).outcome).toBe("complete");
   await page.getByRole("button", { name: "Extract this folder" }).click();
   await page.locator("#extract-confirm").click();
-  await expect(page.locator("#extract-summary")).toContainText("880 of 880", { timeout: 60_000 });
+  await expect(page.locator("#extract-summary")).toContainText("885 of 885", { timeout: 60_000 });
   await expect(page.locator("#extract-summary")).toContainText("verified");
 });
 
