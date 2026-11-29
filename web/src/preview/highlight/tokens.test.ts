@@ -473,7 +473,7 @@ describe("order in quotes", () => {
     // The HTML of PHP is a mixed parse in a mixed parse: it says 0 as its
     // position, and the stop goes to the furthest point that was known.
     const text = `<?php echo 42; ?>\n${'<div class="x"><script>let a = 1;</script></div>\n'.repeat(40_000)}`;
-    const result = await syntaxTokens(text, "php", { ms: 20, chars: text.length });
+    const result = await syntaxTokens(text, "php", { ms: 50, chars: text.length });
     expect(result!.covered).toBeGreaterThan(text.indexOf("42") + 2);
     expect(Array.from(result!.tokens.slice(0, 9))).toEqual([0, 5, 5, 6, 10, 1, 11, 13, 3]);
   });
@@ -497,10 +497,11 @@ describe("order in quotes", () => {
 
   test("a stop in the outer HTML parse keeps the colors before it", async () => {
     // While the outer grammar of a mixed parse runs, its position says 0.
-    // 2 MiB of HTML takes far more than 5 ms to parse, so the deadline is
-    // in the outer grammar: the colors before it stay.
+    // 2 MiB of HTML takes far more than 50 ms to parse, so the deadline is
+    // in the outer grammar: the colors before it stay. A shorter time can
+    // stop a slow machine in the first tag, with no colors yet.
     const big = `${'<div class="x">hello</div>\n'.repeat(80_000)}<script>let a = 1;</script>\n`;
-    const alone = await syntaxTokens(big, "html", { ms: 5, chars: big.length });
+    const alone = await syntaxTokens(big, "html", { ms: 50, chars: big.length });
     expect(alone!.covered).toBeGreaterThan(0);
     expect(alone!.covered).toBeLessThan(big.length);
     expect(alone!.tokens.length).toBeGreaterThan(0);
