@@ -239,8 +239,9 @@ class Joined {
 
 /**
  * Adds the tokens of `tree` to `tokens`, in order: in the text of
- * `joined`, or else those out of `outside` (sorted spans, none by default). `before` runs before each
- * token with its start, to add the tokens of other trees in their place.
+ * `joined`, or else those out of `outside` (sorted spans, none by
+ * default). `before` runs before each token with its start, to add the
+ * tokens of other trees in their place.
  */
 function colors(
   tree: Tree,
@@ -394,15 +395,9 @@ export async function syntaxTokens(
       covered = Math.min(covered, end);
       // A parser that does not load leaves its part plain.
       const found = blocksOf(tree, prefix);
-      const loaded = new Map<PlainLanguage, Promise<Parser | undefined>>();
-      for (const { id } of found) {
-        if (!loaded.has(id))
-          loaded.set(
-            id,
-            loadParser(id).catch(() => undefined),
-          );
-      }
-      const parsers = await Promise.all(found.map(({ id }) => loaded.get(id)!));
+      const parsers = await Promise.all(
+        found.map(({ id }) => loadParser(id).catch(() => undefined)),
+      );
       const parts = found.flatMap((block, index) => {
         const partParser = parsers[index];
         return partParser === undefined ? [] : [{ ...block, parser: partParser }];
