@@ -15,7 +15,6 @@ import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { fenceLanguage } from "./languages";
 import type { LanguageId } from "./languages";
 import { maskComments } from "./jsonc";
-import { markdownChunks } from "./markdown-chunks";
 import { loadMarkdown, loadParser } from "./parsers";
 import type { PlainLanguage } from "./parsers";
 import { search, SYNTAX_TOKENS, syntaxPrefix } from "./syntax";
@@ -313,11 +312,11 @@ function leftOver(node: SyntaxNode): Span[] {
 
 /** The parts of a Markdown tree in other languages, in order. A fenced
  *  block gets its language from its info string, for at most
- *  `FENCE_LANGUAGES` languages (in `fences`, over all the chunks of a
- *  text); HTML (also an HTML comment block, with the markup after it on its
- *  line) does not count. */
-function blocksOf(tree: Tree, text: string, fences: Set<PlainLanguage>): Block[] {
+ *  `FENCE_LANGUAGES` languages; HTML (also an HTML comment block, with the
+ *  markup after it on its line) does not count. */
+function blocksOf(tree: Tree, text: string): Block[] {
   const blocks: Block[] = [];
+  const fences = new Set<PlainLanguage>();
   tree.iterate({
     enter: (ref) => {
       if (ref.name === "HTMLBlock" || ref.name === "HTMLTag" || ref.name === "CommentBlock") {
@@ -364,7 +363,7 @@ export async function syntaxTokens(
   const tokens = new TokenList(limits.tokens ?? SYNTAX_TOKENS);
   let parser: Parser;
   try {
-    parser = await (language === "markdown" ? loadMarkdown("full") : loadParser(language));
+    parser = await (language === "markdown" ? loadMarkdown() : loadParser(language));
   } catch {
     return undefined;
   }
@@ -389,90 +388,67 @@ export async function syntaxTokens(
       colors(tree, 0, tokens, {}, before);
       before(covered);
     } else {
-      // A parser that does not load leaves its part plain. Each loads when a
-      // chunk first has its language, with the others of the chunk.
-      const parsers = new Map<PlainLanguage, Promise<Parser | undefined>>();
-      const fences = new Set<PlainLanguage>();
-      // The structure of a window. One that the deadline stops is shorter:
-      // then the parse of its chunk stops too, and the colors end there.
-      const [blocks, outline] = await Promise.all([
-        loadMarkdown("blocks"),
-        loadMarkdown("outline"),
-      ]);
-      const window = (source: string, long: boolean) =>
-        parseTime.spend(
-          () => parseUntil(long ? outline : blocks, source, parseTime.deadline()).tree,
-        );
-      for (const [from, to, context] of markdownChunks(prefix, window)) {
-        // A chunk parses after its context, whose tokens are left out.
-        const chunk = context + prefix.slice(from, to);
-        const base = from - context.length;
-        const { tree, stopped } = parseTime.spend(() =>
-          parseUntil(parser, chunk, parseTime.deadline()),
-        );
-        const end = Math.max(from, base + Math.min(tree.length, stopped ?? Infinity));
-        if (end < to) covered = Math.min(covered, end);
-        const found = blocksOf(tree, chunk, fences);
-        for (const { id } of found) {
-          if (!parsers.has(id))
-            parsers.set(
-              id,
-              loadParser(id).catch(() => undefined),
-            );
-        }
-        const loaded = await Promise.all(found.map(({ id }) => parsers.get(id)!));
-        const parts: { id: PlainLanguage; ranges: Span[]; parser: Parser }[] = [];
-        found.forEach((block, index) => {
-          const ranges = block.ranges.map((range) => ({
-            from: range.from + base,
-            to: range.to + base,
-          }));
-          if (loaded[index] !== undefined)
-            parts.push({ id: block.id, ranges, parser: loaded[index] });
-        });
-        /** Parses and adds the parts that start before `until`. */
-        let next = 0;
-        const partsBefore = (until: number) => {
-          while (next < parts.length && parts[next]!.ranges[0]!.from < until) {
-            const part = parts[next++]!;
-            const partFrom = part.ranges[0]!.from;
-            const partTo = part.ranges.at(-1)!.to;
-            if (partFrom >= covered) throw new Stop(covered);
-            const joined = new Joined(prefix, part.ranges);
-            const masked =
-              part.id === "json" ? maskComments(joined.text) : { input: joined.text, spans: [] };
-            const inner = parseUntil(part.parser, masked.input, tokens.deadline);
-            // A part that the deadline cut ends the colors there.
-            const partEnd = joined.place(
-              Math.min(inner.stopped ?? Infinity, inner.tree.length, joined.text.length),
-            );
-            const spans: number[] = [];
-            for (let index = 0; index < masked.spans.length; index += 2) {
-              joined.pieces(masked.spans[index]!, masked.spans[index + 1]!, (start, end) =>
-                spans.push(start, end),
-              );
-            }
-            if (partEnd < partTo) covered = Math.min(covered, partEnd);
-            // The quote marks between the lines of the part come after its
-            // tokens: a stop in the part leaves them out from the end of its
-            // first line on.
-            gap = part.ranges.length > 1 ? part.ranges[0]!.to : Infinity;
-            const before = commentsIn(spans, tokens);
-            colors(inner.tree, 0, tokens, { joined }, before);
-            before(partEnd);
-            if (partEnd < partTo) throw new Stop(partEnd);
-            gap = Infinity;
-          }
-        };
-        tokens.deadline = colorTime.deadline();
-        colorTime.spend(() => {
-          // The Markdown tokens, but in the parts: there the code has its own.
-          const holes = parts.flatMap((part) => part.ranges);
-          colors(tree, base, tokens, { outside: holes, from: context.length }, partsBefore);
-          partsBefore(end);
-        });
-        if (end < to) throw new Stop(end);
+      const { tree, stopped } = parseTime.spend(() =>
+        parseUntil(parser, prefix, parseTime.deadline()),
+      );
+      const end = Math.min(tree.length, stopped ?? Infinity);
+      covered = Math.min(covered, end);
+      // A parser that does not load leaves its part plain.
+      const found = blocksOf(tree, prefix);
+      const loaded = new Map<PlainLanguage, Promise<Parser | undefined>>();
+      for (const { id } of found) {
+        if (!loaded.has(id))
+          loaded.set(
+            id,
+            loadParser(id).catch(() => undefined),
+          );
       }
+      const parsers = await Promise.all(found.map(({ id }) => loaded.get(id)!));
+      const parts = found.flatMap((block, index) => {
+        const partParser = parsers[index];
+        return partParser === undefined ? [] : [{ ...block, parser: partParser }];
+      });
+      /** Parses and adds the parts that start before `until`. */
+      let next = 0;
+      const partsBefore = (until: number) => {
+        while (next < parts.length && parts[next]!.ranges[0]!.from < until) {
+          const part = parts[next++]!;
+          const partFrom = part.ranges[0]!.from;
+          const partTo = part.ranges.at(-1)!.to;
+          if (partFrom >= covered) throw new Stop(covered);
+          const joined = new Joined(prefix, part.ranges);
+          const masked =
+            part.id === "json" ? maskComments(joined.text) : { input: joined.text, spans: [] };
+          const inner = parseUntil(part.parser, masked.input, tokens.deadline);
+          // A part that the deadline cut ends the colors there.
+          const partEnd = joined.place(
+            Math.min(inner.stopped ?? Infinity, inner.tree.length, joined.text.length),
+          );
+          const spans: number[] = [];
+          for (let index = 0; index < masked.spans.length; index += 2) {
+            joined.pieces(masked.spans[index]!, masked.spans[index + 1]!, (start, end) =>
+              spans.push(start, end),
+            );
+          }
+          if (partEnd < partTo) covered = Math.min(covered, partEnd);
+          // The quote marks between the lines of the part come after its
+          // tokens: a stop in the part leaves them out from the end of its
+          // first line on.
+          gap = part.ranges.length > 1 ? part.ranges[0]!.to : Infinity;
+          const before = commentsIn(spans, tokens);
+          colors(inner.tree, 0, tokens, { joined }, before);
+          before(partEnd);
+          if (partEnd < partTo) throw new Stop(partEnd);
+          gap = Infinity;
+        }
+      };
+      tokens.deadline = colorTime.deadline();
+      colorTime.spend(() => {
+        // The Markdown tokens, but in the parts: there the code has its own.
+        const holes = parts.flatMap((part) => part.ranges);
+        colors(tree, 0, tokens, { outside: holes }, partsBefore);
+        partsBefore(end);
+      });
     }
   } catch (error) {
     if (!(error instanceof Stop)) return undefined;
