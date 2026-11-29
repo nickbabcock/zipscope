@@ -95,9 +95,10 @@ class TokenList {
   }
 }
 
-/** How often a parse checks the time and where it is: each 64 steps, and
- *  at most each 20 ms. Each check of a mixed parse walks its nested
- *  parses. */
+/** How often a parse checks the time and where it is: each 64 steps (a
+ *  mask of the step count), and at most each 20 ms. Each check of a mixed
+ *  parse walks its nested parses. A step of Markdown is a whole block, so
+ *  it checks at each step. */
 const CHECK_STEPS = 63;
 const CHECK_MS = 20;
 
@@ -149,6 +150,7 @@ function parseUntil(
   parser: Parser,
   input: Input | string,
   deadline: number,
+  checkSteps = CHECK_STEPS,
 ): { tree: Tree; stopped: number | undefined } {
   const parse = parser.startParse(input);
   let stopped: number | undefined;
@@ -157,7 +159,7 @@ function parseUntil(
   for (let steps = 0; ; steps++) {
     const tree = parse.advance();
     if (tree !== null) return { tree, stopped };
-    if ((steps & CHECK_STEPS) !== 0) continue;
+    if ((steps & checkSteps) !== 0) continue;
     const now = performance.now();
     if (now < check) continue;
     check = now + CHECK_MS;
@@ -236,34 +238,31 @@ class Joined {
 }
 
 /**
- * Adds the tokens of `tree` from `from` (0 by default) to `tokens`, in
- * order: in the text of `joined`, or else (at `base` in the text) those out
- * of `outside` (sorted spans, none by default). `before` runs before each
+ * Adds the tokens of `tree` to `tokens`, in order: in the text of
+ * `joined`, or else those out of `outside` (sorted spans, none by default). `before` runs before each
  * token with its start, to add the tokens of other trees in their place.
  */
 function colors(
   tree: Tree,
-  base: number,
   tokens: TokenList,
-  clip: { joined?: Joined; outside?: readonly Span[]; from?: number },
+  clip: { joined?: Joined; outside?: readonly Span[] },
   before: (from: number) => void,
 ): void {
   let at = 0;
-  const put = (start: number, end: number, classes: string) => {
+  const put = (start: number, to: number, classes: string) => {
     // A token in a styled parent has the classes of both: the inner one,
     // at the end, wins. Each class is one digit.
     const id = classes.charCodeAt(classes.length - 1) - 48;
     if (clip.joined !== undefined) {
       let first = true;
-      clip.joined.pieces(start, end, (from, to) => {
+      clip.joined.pieces(start, to, (from, end) => {
         if (first) before(from);
         first = false;
-        tokens.push(from, to, id);
+        tokens.push(from, end, id);
       });
       return;
     }
-    let from = start + base;
-    const to = end + base;
+    let from = start;
     before(from);
     const holes = clip.outside ?? [];
     while (at < holes.length && holes[at]!.to <= from) at++;
@@ -275,7 +274,7 @@ function colors(
     }
     tokens.push(from, to, id);
   };
-  highlightTree(tree, highlighter, put, clip.from);
+  highlightTree(tree, highlighter, put);
 }
 
 /** Adds the comments of a JSON parse (sorted start and end pairs) before
@@ -385,11 +384,11 @@ export async function syntaxTokens(
       covered = Math.min(covered, tree.length, stopped ?? Infinity);
       tokens.deadline = colorTime.deadline();
       const before = commentsIn(spans, tokens);
-      colors(tree, 0, tokens, {}, before);
+      colors(tree, tokens, {}, before);
       before(covered);
     } else {
       const { tree, stopped } = parseTime.spend(() =>
-        parseUntil(parser, prefix, parseTime.deadline()),
+        parseUntil(parser, prefix, parseTime.deadline(), 0),
       );
       const end = Math.min(tree.length, stopped ?? Infinity);
       covered = Math.min(covered, end);
@@ -436,7 +435,7 @@ export async function syntaxTokens(
           // first line on.
           gap = part.ranges.length > 1 ? part.ranges[0]!.to : Infinity;
           const before = commentsIn(spans, tokens);
-          colors(inner.tree, 0, tokens, { joined }, before);
+          colors(inner.tree, tokens, { joined }, before);
           before(partEnd);
           if (partEnd < partTo) throw new Stop(partEnd);
           gap = Infinity;
@@ -446,7 +445,7 @@ export async function syntaxTokens(
       colorTime.spend(() => {
         // The Markdown tokens, but in the parts: there the code has its own.
         const holes = parts.flatMap((part) => part.ranges);
-        colors(tree, 0, tokens, { outside: holes }, partsBefore);
+        colors(tree, tokens, { outside: holes }, partsBefore);
         partsBefore(end);
       });
     }

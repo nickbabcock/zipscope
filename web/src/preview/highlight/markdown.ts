@@ -7,8 +7,10 @@
 //   is left out of a block longer than `INLINE_MOST`: its text is plain.
 // - A link reference definition with a title that has no end rescans its
 //   lines at each line: a paragraph longer than `INLINE_MOST` is none.
-// - A row of a table is checked in linear time before Lezer's regular
-//   expression for it, which backtracks on a long line that fails.
+// - A table is one block that parses the inline syntax of each row: the
+//   rows past `INLINE_MOST` are plain. Its delimiter row is checked in
+//   linear time before Lezer's regular expression for it, which
+//   backtracks on a long line that fails.
 // - No bare URLs of GFM (50 000 lines of URLs: 7.6 s, 0.15 s without). A
 //   URL in angle brackets, or in a link, keeps its colors.
 //
@@ -38,14 +40,15 @@ const longText: MarkdownConfig = {
   ],
 };
 
-/** Ends the other parsers of a paragraph that gets longer than
- *  `INLINE_MOST` (a link reference definition, a setext heading), but a
- *  table: it is a paragraph. It is the first parser of each paragraph, so
- *  it sees each line first. */
-class LongParagraph implements LeafBlockParser {
+/** Drops the link reference parser of a paragraph that gets longer than
+ *  `INLINE_MOST`. LinkReference is Lezer's first leaf parser and this one
+ *  comes right after it, so the parser before this one, if any, is its. */
+class LongReference implements LeafBlockParser {
+  constructor(private readonly reference: LeafBlockParser) {}
+
   nextLine(_cx: BlockContext, _line: Line, leaf: LeafBlock): boolean {
-    if (leaf.content.length > INLINE_MOST && leaf.parsers.length > 1) {
-      leaf.parsers = leaf.parsers.filter((each) => each === this || each instanceof TableStart);
+    if (leaf.content.length > INLINE_MOST) {
+      leaf.parsers = leaf.parsers.filter((each) => each !== this.reference && each !== this);
     }
     return false;
   }
@@ -55,8 +58,17 @@ class LongParagraph implements LeafBlockParser {
   }
 }
 
-const longParagraphs: MarkdownConfig = {
-  parseBlock: [{ name: "LongParagraph", leaf: () => new LongParagraph(), before: "LinkReference" }],
+const longReferences: MarkdownConfig = {
+  parseBlock: [
+    {
+      name: "LongReference",
+      leaf: (_cx, leaf) => {
+        const reference = leaf.parsers.at(-1);
+        return reference === undefined ? null : new LongReference(reference);
+      },
+      after: "LinkReference",
+    },
+  ],
 };
 
 /** True for a delimiter row of a table (`| - | :-: |`), as Lezer's regular
@@ -76,7 +88,7 @@ function isDelimiterRow(row: string): boolean {
 const table = Table.parseBlock![0] as BlockParser;
 
 /** Lezer's parser of a table that starts a paragraph, which sees its second
- *  line only when that is a delimiter row. */
+ *  line only when that is a delimiter row, and no line past `INLINE_MOST`. */
 class TableStart implements LeafBlockParser {
   private second = true;
   private table = true;
@@ -84,11 +96,12 @@ class TableStart implements LeafBlockParser {
   constructor(private readonly inner: LeafBlockParser) {}
 
   nextLine(cx: BlockContext, line: Line, leaf: LeafBlock): boolean {
+    const fits = leaf.content.length + line.text.length - line.pos <= INLINE_MOST;
     if (this.second) {
       this.second = false;
-      this.table = isDelimiterRow(line.text.slice(line.pos));
+      this.table = fits && isDelimiterRow(line.text.slice(line.pos));
     }
-    return this.table && this.inner.nextLine(cx, line, leaf);
+    return this.table && fits && this.inner.nextLine(cx, line, leaf);
   }
 
   finish(cx: BlockContext, leaf: LeafBlock): boolean {
@@ -118,7 +131,7 @@ const tables: MarkdownConfig = {
 
 export const markdownParser: Parser = parser.configure([
   longText,
-  longParagraphs,
+  longReferences,
   tables,
   TaskList,
   Strikethrough,

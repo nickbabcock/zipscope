@@ -748,7 +748,7 @@ describe("long Markdown", () => {
     expect(links.length).toBe(200);
   });
 
-  test("long text after a tab in an item and a long table keep their colors", async () => {
+  test("long text after a tab in an item keeps its colors", async () => {
     const count = (tokens: string[], token: string) =>
       tokens.filter((each) => each === token).length;
     // A tab after the indent of a nested item.
@@ -758,13 +758,6 @@ describe("long Markdown", () => {
       tabbed += `\n\t  Note ${notes} with \`code\` [l](https://x.y)\n\n\t  \`\`\`py\n\t  x = ${notes}  # c\n\t  \`\`\`\n`;
     }
     expect(count(await spans(tabbed, "markdown", { ms: 60_000 }), "# c:comment")).toBe(notes);
-    // A long table.
-    const table = (rows: number) =>
-      `| name | value | note |\n| --- | ---: | --- |\n${"| row | 1 | some `code` |\n".repeat(rows)}`;
-    const short = count(await spans(table(10), "markdown"), "|:meta");
-    expect(count(await spans(table(800), "markdown", { ms: 60_000 }), "|:meta")).toBe(
-      short + 4 * 790,
-    );
   });
 
   test("a fence after an empty item is not in it", async () => {
@@ -874,7 +867,31 @@ describe("long Markdown", () => {
     // Also a long line, and a cell of a table.
     const line = "[x](https://x.y) ".repeat(fits + 1);
     expect(await colored(`${line}\n\n[x](https://x.y)\n`)).toBe(1);
-    expect(await colored(`| a |\n| - |\n| ${line} |\n| [x](https://x.y) |\n`)).toBe(1);
+    // The rows of a table past the limit.
+    const head = "| a |\n| - |\n";
+    const row = "| [x](https://x.y) |\n";
+    const rows = Math.floor((INLINE_MOST + 2 - head.length) / row.length);
+    expect(await colored(head + row.repeat(rows + 5))).toBe(rows);
+  });
+
+  test("a long paragraph can still be a task or a setext heading", async () => {
+    const words = "word ".repeat(4000);
+    expect(await spans(`- [ ] ${words}\n  more\n`, "markdown")).toContain("[ ]:literal");
+    expect(await spans(`${words}\nmore\n===\n`, "markdown")).toContain("===:meta");
+  });
+
+  test("a table of slow rows takes linear time", async () => {
+    const text = `|a|\n|-|\n${`${"*a_".repeat(5400)}\n`.repeat(128)}`;
+    const result = await withinTime(() => syntaxTokens(text, "markdown", { chars: text.length }));
+    expect(result).toBeDefined();
+  });
+
+  test("slow blocks stop near the deadline", async () => {
+    const text = `${"*a_".repeat(5400)}\n\n`.repeat(128);
+    const started = performance.now();
+    const result = await syntaxTokens(text, "markdown", { chars: text.length, ms: 300 });
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(result!.covered).toBeLessThan(text.length);
   });
 
   test("links in list items keep their colors", async () => {
