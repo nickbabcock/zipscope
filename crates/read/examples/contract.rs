@@ -17,7 +17,8 @@ use zipscope_layout::{Kind, Label, Zip64};
 use zipscope_read::local::mismatch;
 use zipscope_read::sanitize::{Skip, renamed};
 
-/// The constants of a module, by name.
+/// The constants of a module, by name. Add a new constant to the list by hand:
+/// the compiler does not find one that is missing.
 macro_rules! constants {
     ($module:ident: $($name:ident)*) => {
         Value::from_iter([$((stringify!($name), json!($module::$name))),*])

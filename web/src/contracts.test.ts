@@ -1,7 +1,8 @@
 // Compares the values of contracts.ts with the values of the Rust crates, which
 // `mise run gen:contract` writes to target/contract.json
-// (crates/read/examples/contract.rs). Thus the two sides cannot differ. A vitest
-// run without `mise run test:web` needs that task first, or it reads old values.
+// (crates/read/examples/contract.rs). It finds only what that file lists. A
+// vitest run without `mise run test:web` needs that task first, or it reads old
+// values.
 import { expect, test } from "vitest";
 import * as contracts from "./contracts";
 import { COLUMN_LAYOUT, HEALTH_FIELDS, HealthField } from "./contracts";
