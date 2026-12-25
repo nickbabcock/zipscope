@@ -32,8 +32,8 @@ export class FileReaderAt {
 
 /** Keeps one window in JS memory. Reads can stop at the window end. */
 export class WindowReaderAt extends FileReaderAt {
-  protected windowStart = 0;
-  protected window = new Uint8Array(0);
+  private windowStart = 0;
+  private window = new Uint8Array(0);
 
   constructor(
     file: Blob,
@@ -44,12 +44,6 @@ export class WindowReaderAt extends FileReaderAt {
     if (!Number.isSafeInteger(windowBytes) || windowBytes <= 0) {
       throw new RangeError("Invalid reader window size");
     }
-  }
-
-  protected fill(offset: number): Uint8Array<ArrayBuffer> {
-    return new Uint8Array(
-      this.reader.readAsArrayBuffer(this.file.slice(offset, offset + this.windowBytes)),
-    );
   }
 
   readAt(offset: number, buffer: Uint8Array): number {
@@ -64,7 +58,9 @@ export class WindowReaderAt extends FileReaderAt {
     if (offset < this.windowStart || offset >= this.windowStart + this.window.length) {
       // Release the old buffer before the next read allocates a buffer.
       this.window = new Uint8Array(0);
-      this.window = this.fill(offset);
+      this.window = new Uint8Array(
+        this.reader.readAsArrayBuffer(this.file.slice(offset, offset + this.windowBytes)),
+      );
       this.windowStart = offset;
     }
     const skip = offset - this.windowStart;

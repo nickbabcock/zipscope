@@ -1,7 +1,7 @@
 export interface RunOptions {
   /** Batches before the parser reports COMPLETE. */
   batches: number;
-  reader?: "sync" | "prefetch";
+  reader?: "sync";
   /** The batch that waits for the main thread to post its requests. */
   holdBatch: number;
   /** Time that each batch takes, in ms. */

@@ -1,7 +1,6 @@
 // A worker that runs the real parse loop (src/parse/loop.ts) with a fake
 // parser, and records the order of batches and Comlink requests.
 import { WindowReaderAt } from "../src/parse/reader";
-import { PrefetchReaderAt } from "../bench/reader/strategies";
 import * as Comlink from "comlink";
 import { HEADER_BYTES, State } from "../src/contracts";
 import { parseInBatches } from "../src/parse/loop";
@@ -32,11 +31,7 @@ const api: YieldWorkerApi = {
     let lastEnd = 0;
     const file = new Blob([new Uint8Array((options.batches + 2) * 16)]);
     const reader =
-      options.reader === "prefetch"
-        ? new PrefetchReaderAt(file, new FileReaderSync(), 16)
-        : options.reader === "sync"
-          ? new WindowReaderAt(file, new FileReaderSync(), 16)
-          : undefined;
+      options.reader === "sync" ? new WindowReaderAt(file, new FileReaderSync(), 16) : undefined;
     const parser: BatchParser = {
       parse(maxEntries) {
         const start = performance.now();
@@ -90,17 +85,8 @@ const api: YieldWorkerApi = {
       treeVersion: () => 0,
       permutationLargest: () => 0,
     };
-    await parseInBatches(
-      parser,
-      {
-        publish() {
-          if (reader instanceof PrefetchReaderAt) reader.prefetch();
-        },
-      },
-      new SharedArrayBuffer(HEADER_BYTES),
-    );
-    if (reader instanceof PrefetchReaderAt) reader.stop();
-    else reader?.close();
+    await parseInBatches(parser, { publish() {} }, new SharedArrayBuffer(HEADER_BYTES));
+    reader?.close();
     return { log, gaps };
   },
 

@@ -257,7 +257,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "unit",
-          include: ["src/**/*.test.ts", "node/*.test.ts", "bench/reader/*.test.ts"],
+          include: ["src/**/*.test.ts", "node/*.test.ts"],
           setupFiles: ["vitest.setup.ts"],
           // The UI formats numbers in the default locale. Node reads it
           // from the environment when the test process starts, so the

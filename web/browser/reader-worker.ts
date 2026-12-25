@@ -1,16 +1,11 @@
 import { FileReaderAt, WindowReaderAt } from "../src/parse/reader";
-import { PrefetchReaderAt } from "../bench/reader/strategies";
 
 self.onmessage = async ({ data: file }: MessageEvent<File>) => {
   try {
-    for (const kind of ["direct", "sync", "prefetch"]) {
+    for (const kind of ["direct", "sync"]) {
       const sync = new FileReaderSync();
       const reader =
-        kind === "direct"
-          ? new FileReaderAt(file, sync)
-          : kind === "sync"
-            ? new WindowReaderAt(file, sync, 1024)
-            : new PrefetchReaderAt(file, sync, 1024);
+        kind === "direct" ? new FileReaderAt(file, sync) : new WindowReaderAt(file, sync, 1024);
       for (const offset of [
         0,
         1020,
@@ -34,11 +29,9 @@ self.onmessage = async ({ data: file }: MessageEvent<File>) => {
           if (output.subarray(count).some((byte) => byte !== 255)) {
             throw new Error(`${kind}: changed bytes after the read`);
           }
-          if (reader instanceof PrefetchReaderAt) reader.prefetch();
         }
       }
-      if (reader instanceof PrefetchReaderAt) reader.stop();
-      else reader.close();
+      reader.close();
     }
     self.postMessage({ ok: true });
   } catch (error) {

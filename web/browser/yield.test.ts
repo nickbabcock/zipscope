@@ -29,7 +29,7 @@ async function runYieldTest(runOptions: RunOptions): Promise<RunResult> {
   }
 }
 
-for (const reader of [undefined, "sync", "prefetch"] as const) {
+for (const reader of [undefined, "sync"] as const) {
   test(`queued requests run before the next batch (${reader ?? "direct"})`, async ({
     annotate,
   }) => {

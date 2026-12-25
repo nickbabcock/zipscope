@@ -173,20 +173,12 @@ run = [
 [tasks.format]
 description = "Format the Rust and web code"
 depends = ["pnpm-install"]
-run = [
-  "cargo fmt --all",
-  "cargo fmt --manifest-path web/bench/reader/Cargo.toml",
-  "pnpm run format",
-]
+run = ["cargo fmt --all", "pnpm run format"]
 
 [tasks."format:check"]
 description = "Check that the Rust and web code is formatted"
 depends = ["pnpm-install"]
-run = [
-  "cargo fmt --all --check",
-  "cargo fmt --manifest-path web/bench/reader/Cargo.toml --check",
-  "pnpm run format:check",
-]
+run = ["cargo fmt --all --check", "pnpm run format:check"]
 
 [tasks."gen:corpus"]
 description = "Write the test corpus (rawzip assets, mixed and sparse zip64 archives) to target/corpus"
@@ -223,8 +215,3 @@ dir = "fuzz"
 # A crash, a panic or a failed check still fails the run.
 env = { ASAN_OPTIONS = "detect_leaks=0" }
 run = "cargo +nightly fuzz run ingest corpus/ingest ../target/corpus/rawzip -- -max_total_time=${usage_seconds} -max_len=65536 -detect_leaks=0 -fork=2"
-
-[tasks."bench:reader"]
-description = "Compare direct, JS windows, prefetch and the pdx-tools wasm window in Chromium"
-depends = ["pnpm-install", "gen:archive 100000", "gen:archive 1000000"]
-run = "sh web/bench/reader/run.sh"

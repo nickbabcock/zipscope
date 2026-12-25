@@ -38,8 +38,7 @@
     "src/shell/FileText.tsx",
     "src/extract/*.tsx",
     "src/front/DemoTag.tsx",
-    "src/lifecycle/OpenChoice.tsx",
-    "bench/reader/*.ts"
+    "src/lifecycle/OpenChoice.tsx"
   ],
   "exclude": [
     "src/**/*.test.ts",
@@ -51,7 +50,6 @@
     "src/write/encoder.ts",
     "src/write/lead.ts",
     "src/write/memory.ts",
-    "browser/*-worker.ts",
-    "bench/reader/worker.ts"
+    "browser/*-worker.ts"
   ]
 }
