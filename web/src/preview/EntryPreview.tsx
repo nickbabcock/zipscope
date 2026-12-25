@@ -349,7 +349,15 @@ export function EntryPreview(props: EntryPreviewProps) {
                   </p>
                 )}
               </Show>
-              <div id="preview-content" {...stylex.attrs(styles.content)}>
+              {/* A tab stop, so the keys scroll it in each browser, and a click
+                  in it keeps the focus in the pane, where Escape closes. */}
+              <div
+                id="preview-content"
+                role="region"
+                aria-label={`Contents of ${nameText(target().name)}`}
+                tabindex={0}
+                {...stylex.attrs(controls.focusRing, styles.content)}
+              >
                 <Switch>
                   <Match when={view() === undefined || view()?.status === "loading"}>
                     <p {...stylex.attrs(styles.note, styles.pad)}>Loading…</p>
@@ -695,6 +703,8 @@ const styles = stylex.create({
   content: {
     flexGrow: 1,
     minHeight: 0,
+    // Inside the edge: the pane cuts a ring that is outside.
+    outlineOffset: -2,
     overflow: "auto",
   },
   /** As wide as its longest line (at least the pane), so the sticky edge
