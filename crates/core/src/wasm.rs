@@ -16,14 +16,6 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-/// Returns the values that `web/src/contracts.ts` must repeat, one
-/// `NAME=VALUE` line each. Only `contracts.test.ts` calls it.
-#[wasm_bindgen(js_name = contractValues)]
-#[must_use]
-pub fn contract_values() -> String {
-    crate::contract::values()
-}
-
 /// Returns the shared-memory layout version that this build writes.
 #[wasm_bindgen(js_name = layoutVersion)]
 #[must_use]

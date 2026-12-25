@@ -137,7 +137,7 @@ run = "cargo test --locked --workspace"
 [tasks."test:web"]
 description = "Run the vitest tests"
 # The Node tests of the listing read the corpus.
-depends = ["pnpm-install", "build:wasm", "gen:corpus"]
+depends = ["pnpm-install", "build:wasm", "gen:corpus", "gen:contract"]
 dir = "web"
 run = "pnpm run test"
 
@@ -183,6 +183,10 @@ run = ["cargo fmt --all --check", "pnpm run format:check"]
 [tasks."gen:corpus"]
 description = "Write the test corpus (rawzip assets, mixed and sparse zip64 archives) to target/corpus"
 run = "cargo run --locked --release -q -p zipscope-testkit -- corpus target/corpus"
+
+[tasks."gen:contract"]
+description = "Write the values of the Rust crates that contracts.ts must repeat to target/contract.json"
+run = "cargo run --locked -q -p zipscope-read --example contract -- target/contract.json"
 
 [tasks."e2e:install"]
 description = "Install the Playwright Chromium"

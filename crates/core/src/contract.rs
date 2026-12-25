@@ -1,6 +1,8 @@
 //! The shared-memory layout and the values that the web code must repeat.
 //! `web/src/contracts.ts` has the same values and describes the protocols.
-//! `values` lists them for the test that compares the two sides.
+//!
+//! `contracts.test.ts` compares the two sides with the output of
+//! `crates/read/examples/contract.rs`.
 
 /// The version of the shared-memory layout.
 pub const LAYOUT_VERSION: u32 = 4;
@@ -286,141 +288,6 @@ pub const PAGE_BYTES: usize = {
     total
 };
 
-/// The health vector indexes, by the names of `HealthField` in
-/// `web/src/contracts.ts`. `ENCRYPTED` starts the six counts of the
-/// encryption kinds.
-const HEALTH_NAMES: [(&str, usize); health::FIELDS - 5] = [
-    ("DECLARED_ENTRIES", health::DECLARED_ENTRIES),
-    ("COUNT_MISMATCH", health::COUNT_MISMATCH),
-    ("DUPLICATE_ROWS", health::DUPLICATE_ROWS),
-    ("DUPLICATE_EXAMPLE", health::DUPLICATE_EXAMPLE),
-    ("BOMB_ROWS", health::BOMB_ROWS),
-    ("BOMB_EXAMPLE", health::BOMB_EXAMPLE),
-    ("OVERLAP_ROWS", health::OVERLAP_ROWS),
-    ("OVERLAP_EXAMPLE", health::OVERLAP_EXAMPLE),
-    ("DEPTH_CAP_ROWS", health::DEPTH_CAP_ROWS),
-    ("DEPTH_CAP_EXAMPLE", health::DEPTH_CAP_EXAMPLE),
-    ("FOLDER_CAP_ROWS", health::FOLDER_CAP_ROWS),
-    ("FOLDER_CAP_EXAMPLE", health::FOLDER_CAP_EXAMPLE),
-    ("PRELUDE_BYTES", health::PRELUDE_BYTES),
-    ("EPILOGUE_BYTES", health::EPILOGUE_BYTES),
-    ("OVERLAPS_CHECKED", health::OVERLAPS_CHECKED),
-    ("ENCRYPTED", health::ENCRYPTED),
-    ("DUPLICATES_CHECKED", health::DUPLICATES_CHECKED),
-    ("CONTROL_NAME_ROWS", health::CONTROL_NAME_ROWS),
-    ("CONTROL_NAME_EXAMPLE", health::CONTROL_NAME_EXAMPLE),
-    ("WRAPPED_ROWS", health::WRAPPED_ROWS),
-    ("WRAPPED_EXAMPLE", health::WRAPPED_EXAMPLE),
-    ("COMMENT_DECLARED", health::COMMENT_DECLARED),
-    ("COMMENT_PRESENT", health::COMMENT_PRESENT),
-    ("END_SKIPPED", health::END_SKIPPED),
-    ("END_OTHERS", health::END_OTHERS),
-    ("END_UNCHECKED", health::END_UNCHECKED),
-    ("END_SECOND_DIRECTORY", health::END_SECOND_DIRECTORY),
-    ("COUNT_WRAPPED", health::COUNT_WRAPPED),
-    ("INTO_DIRECTORY_ROWS", health::INTO_DIRECTORY_ROWS),
-    ("INTO_DIRECTORY_EXAMPLE", health::INTO_DIRECTORY_EXAMPLE),
-    ("OVERLAP_DATA_ROWS", health::OVERLAP_DATA_ROWS),
-    ("OVERLAP_DATA_EXAMPLE", health::OVERLAP_DATA_EXAMPLE),
-    ("END_DECLARED_DIRECTORY", health::END_DECLARED_DIRECTORY),
-    ("END_FOUND_DIRECTORY", health::END_FOUND_DIRECTORY),
-    ("END_EARLIER_RECORDS", health::END_EARLIER_RECORDS),
-    ("END_EARLIER_RECORD", health::END_EARLIER_RECORD),
-    ("END_EARLIER_DIRECTORY", health::END_EARLIER_DIRECTORY),
-];
-
-/// Returns the ranges of the code points that match `test`, as
-/// `first-last` in hexadecimal, separated by commas.
-fn code_ranges(test: fn(u32) -> bool) -> String {
-    let mut ranges: Vec<(u32, u32)> = Vec::new();
-    for code in 0..=0x10_ffff {
-        if !test(code) {
-            continue;
-        }
-        match ranges.last_mut() {
-            Some(last) if last.1 + 1 == code => last.1 = code,
-            _ => ranges.push((code, code)),
-        }
-    }
-    let parts: Vec<String> = ranges
-        .iter()
-        .map(|(first, last)| format!("{first:x}-{last:x}"))
-        .collect();
-    parts.join(",")
-}
-
-/// Returns the values that `web/src/contracts.ts` must repeat, one
-/// `NAME=VALUE` line each.
-#[must_use]
-pub fn values() -> String {
-    use crate::query::SortColumn;
-    use std::fmt::Write;
-
-    let mut out = String::new();
-    let mut line = |name: &str, value: &dyn std::fmt::Display| {
-        let _ = writeln!(out, "{name}={value}");
-    };
-    line("LAYOUT_VERSION", &LAYOUT_VERSION);
-    line("PAGE_ROWS", &PAGE_ROWS);
-    line("PAGE_BYTES", &PAGE_BYTES);
-    line("CHUNK_BITS", &CHUNK_BITS);
-    line("CHUNK_BYTES", &CHUNK_BYTES);
-    line("NONE", &NONE);
-    line("FOLDER_TAG", &FOLDER_TAG);
-    line("FOLDER_RECORD_BYTES", &FOLDER_RECORD_BYTES);
-    line("ROLLUP_RECORD_BYTES", &ROLLUP_RECORD_BYTES);
-    line("TREE_RECORD_WORDS", &TREE_RECORD_WORDS);
-    line("TREE_ORDER_ARCHIVE", &TREE_ORDER_ARCHIVE);
-    line("TREE_ORDER_NAME", &TREE_ORDER_NAME);
-    line("SORT_DESCENDING", &SORT_DESCENDING);
-    line("LARGEST_FILES", &LARGEST_FILES);
-    for column in Column::ALL {
-        let name = format!("{column:?}");
-        let camel = name[..1].to_lowercase() + &name[1..];
-        line(
-            &format!("column.{}", column as u32),
-            &format!("{camel}:{}", column.width()),
-        );
-    }
-    for state in [
-        State::Opening,
-        State::Parsing,
-        State::Complete,
-        State::Cancelled,
-        State::Failed,
-        State::Paused,
-    ] {
-        line(
-            &format!("state.{}", format!("{state:?}").to_uppercase()),
-            &(state as u32),
-        );
-    }
-    for (name, index) in HEALTH_NAMES {
-        line(&format!("health.{name}"), &index);
-    }
-    line("health.FIELDS", &health::FIELDS);
-    for sort in [
-        SortColumn::Archive,
-        SortColumn::Name,
-        SortColumn::Size,
-        SortColumn::Compressed,
-        SortColumn::Ratio,
-        SortColumn::Method,
-        SortColumn::Modified,
-    ] {
-        line(
-            &format!("sort.{}", format!("{sort:?}").to_uppercase()),
-            &(sort as u32),
-        );
-    }
-    line("marks.control", &code_ranges(zipscope_marks::always_marked));
-    line(
-        "marks.attached",
-        &code_ranges(|code| zipscope_marks::is_joiner(code) || zipscope_marks::is_variation(code)),
-    );
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,35 +313,5 @@ mod tests {
             Column::from_id(u32::try_from(Column::ALL.len()).unwrap()),
             None
         );
-    }
-
-    #[test]
-    fn the_health_names_cover_each_index_one_time() {
-        let mut seen = [false; health::FIELDS];
-        for (name, index) in HEALTH_NAMES {
-            let width = if index == health::ENCRYPTED { 6 } else { 1 };
-            for slot in &mut seen[index..index + width] {
-                assert!(!*slot, "{name}");
-                *slot = true;
-            }
-        }
-        assert!(seen.iter().all(|slot| *slot));
-        assert_eq!(health::DUPLICATES_CHECKED, health::ENCRYPTED + 6);
-        assert_eq!(health::FIELDS, health::END_EARLIER_DIRECTORY + 1);
-    }
-
-    #[test]
-    fn values_have_one_line_for_each_name() {
-        let text = values();
-        let mut names: Vec<&str> = text
-            .lines()
-            .map(|line| line.split('=').next().unwrap())
-            .collect();
-        let count = names.len();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), count);
-        assert!(text.contains("\ncolumn.2=localHeaderOffset:8\n"));
-        assert!(text.contains("\nmarks.control=0-1f,"));
     }
 }

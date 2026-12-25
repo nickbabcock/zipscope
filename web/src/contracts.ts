@@ -1,13 +1,14 @@
 // The contract between the parse worker, the UI and the core wasm: the
 // shared-memory layout, the Comlink API and the protocols below.
 //
-// The Rust side (`crates/core/src/contract.rs`, `health.rs`, `query.rs` and
-// `crates/marks`) must have the same values. `contracts.test.ts` compares the
-// two through the `contractValues` export of the core wasm. When the layout of
-// a header slot, a column or a record changes, increase `LAYOUT_VERSION`. A
-// value in a slot or a bit that was reserved does not change the version when
-// only the parse worker writes it and only the UI of the same build reads it.
-// The health vector goes through a wasm call, so it is not in the layout.
+// The Rust crates must have the same values. `contracts.test.ts` compares the
+// two sides with the output of `crates/read/examples/contract.rs`: add a
+// new shared constant or enum to that file and to the list of the test. When
+// the layout of a header slot, a column or a record changes, increase
+// `LAYOUT_VERSION`. A value in a slot or a bit that was reserved does not
+// change the version when only the parse worker writes it and only the UI of
+// the same build reads it. The health vector goes through a wasm call, so it
+// is not in the layout.
 //
 // Channels. Data moves through `SharedArrayBuffer` mirrors: the parse worker
 // writes them, and the UI reads them on each animation frame. Commands move

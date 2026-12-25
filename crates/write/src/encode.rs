@@ -224,23 +224,27 @@ pub enum State {
     Failed(String),
 }
 
-/// Why the copy leaves an entry out. The codes are the `ExtractSkip`
-/// codes of `web/src/contracts.ts`.
+/// Why the copy leaves an entry out: the codes of [`Skip`], which the
+/// extraction also uses.
+///
+/// [`Skip`]: zipscope_read::sanitize::Skip
 pub mod skip {
+    use zipscope_read::sanitize::Skip;
+
     /// The entry is encrypted.
-    pub const ENCRYPTED: u8 = 9;
+    pub const ENCRYPTED: u8 = Skip::Encrypted as u8;
     /// The read module cannot decode the method.
-    pub const METHOD: u8 = 10;
+    pub const METHOD: u8 = Skip::Method as u8;
     /// The local header has a name or size mismatch, or it cannot be
     /// found.
-    pub const LOCAL_HEADER: u8 = 11;
+    pub const LOCAL_HEADER: u8 = Skip::LocalHeader as u8;
     /// The data did not verify, or it is not valid.
-    pub const VERIFY: u8 = 12;
+    pub const VERIFY: u8 = Skip::Verify as u8;
     /// The copy cannot write the entry: its extra fields leave no room
     /// for the zip64 field that the writer can add.
-    pub const WRITE: u8 = 13;
+    pub const WRITE: u8 = Skip::Write as u8;
     /// The memory limit left no room.
-    pub const MEMORY: u8 = 14;
+    pub const MEMORY: u8 = Skip::Memory as u8;
 }
 
 /// The skip code of a decode error.
