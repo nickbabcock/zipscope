@@ -733,9 +733,10 @@ const styles = stylex.create({
     backgroundImage: `linear-gradient(to right, transparent, ${color.ground})`,
     gridColumn: 3,
     gridRow: 1,
-    // The fade paints above the focus ring of the content, so it ends
-    // where the 2 px ring starts.
-    insetInlineEnd: { default: 0, [stylex.when.ancestor(":focus-visible")]: 2 },
+    insetInlineEnd: 0,
+    // The fade paints above the focus ring of the content, so it hides
+    // while the ring shows.
+    opacity: { default: null, [stylex.when.ancestor(":focus-visible")]: 0 },
     position: "sticky",
     width: size.gutter,
   },

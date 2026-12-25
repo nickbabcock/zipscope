@@ -4,18 +4,26 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import { openEntries, previewEntry } from "./preview-page";
 
-/** The colors of the 2 px at the left and at the right side of `control`, at
- *  half its height, from a screenshot. */
-async function sides(page: Page, control: Locator): Promise<string[]> {
+/** The different colors in the outer 2 px of `control` at its top, bottom and
+ *  right sides, from a screenshot. The grip of the pane is over the left side. */
+async function edgeColors(page: Page, control: Locator): Promise<string[]> {
   const shot = (await control.screenshot()).toString("base64");
   return page.evaluate(async (png) => {
     const bytes = Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
     const image = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
-    const context = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+    const { width, height } = image;
+    const context = new OffscreenCanvas(width, height).getContext("2d")!;
     context.drawImage(image, 0, 0);
-    return [0, 1, image.width - 2, image.width - 1].map((x) =>
-      context.getImageData(x, image.height >> 1, 1, 1).data.join(),
-    );
+    const colors = new Set<string>();
+    for (const [x, y, w, h] of [
+      [0, 0, width, 2],
+      [0, height - 2, width, 2],
+      [width - 2, 0, 2, height],
+    ] as const) {
+      const { data } = context.getImageData(x, y, w, h);
+      for (let i = 0; i < data.length; i += 4) colors.add(data.slice(i, i + 3).join());
+    }
+    return [...colors];
   }, shot);
 }
 
@@ -64,7 +72,12 @@ for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
     await openEntries(
       page,
-      [{ name: "fade.txt", data: Buffer.from("line\n".repeat(5200)) }],
+      [
+        {
+          name: "fade.txt",
+          data: Buffer.from(`${"long ".repeat(60)}\n`.repeat(100) + "line\n".repeat(5000)),
+        },
+      ],
       "fade.zip",
     );
     await previewEntry(page, "fade.txt");
@@ -73,8 +86,12 @@ for (const colorScheme of ["light", "dark"] as const) {
     await page.keyboard.press("Tab");
     const content = page.locator("#preview-content");
     await expect(content).toBeFocused();
-    const colors = await sides(page, content);
-    expect(colors).toEqual(Array(4).fill(colors[0]));
+    const ring = await edgeColors(page, content);
+    expect(ring).toHaveLength(1);
+    // After a scroll, the fade is also at the top edge.
+    await page.keyboard.press("PageDown");
+    await expect.poll(() => content.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    expect(await edgeColors(page, content)).toEqual(ring);
   });
 }
 
