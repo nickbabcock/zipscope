@@ -360,6 +360,7 @@ dependencies = [
  "flate2",
  "foldhash",
  "rawzip",
+ "serde_json",
  "unicase",
  "unicode-normalization",
  "wasm-bindgen",
