@@ -138,16 +138,19 @@ test("the first paint has the styles and the pictures, with no script", async ({
   await context.close();
 });
 
-for (const [name, chunk] of [
+const STARTUP_CHUNKS = [
   ["the entry module", "index"],
   ["the app chunk", "start"],
-] as const) {
+] as const;
+
+for (const [name, chunk] of STARTUP_CHUNKS) {
   test(`a page where ${name} cannot load says why nothing works`, async ({ page }) => {
     await page.route(`**/assets/${chunk}-*.js`, (route) => route.abort("failed"));
     await page.goto("/");
     await expect(page.locator("#door-failed")).toHaveText(door.noScript);
     await expect(page.locator("#door-failed")).toBeVisible();
     await expect(page.locator("#door-hero")).toBeVisible();
+    await expect(page.locator("#door-action")).toBeHidden();
   });
 }
 
@@ -173,22 +176,24 @@ for (const [width, height] of [
   });
 }
 
-test("a reload with an archive says why nothing works when the entry module cannot load", async ({
-  page,
-}) => {
-  await openSmall(page);
-  await page.route("**/assets/index-*.js", (route) => route.abort("failed"));
-  await page.reload();
-  await expect(page.locator("html")).toHaveAttribute("data-door", "resume");
-  const line = page.locator("#door-failed");
-  await expect(line).toHaveText(door.noScript);
-  await expect(line).toBeInViewport({ ratio: 1 });
-  // The rest of the page and the action line stay hidden in this state.
-  for (const selector of ["#door-lead", "#door-shot-frame", "#door-bands", "#door-close"]) {
-    await expect(page.locator(selector), selector).toBeHidden();
-  }
-  await expect(page.locator("#door-action")).toBeHidden();
-});
+for (const [name, chunk] of STARTUP_CHUNKS) {
+  test(`a reload with an archive says why nothing works when ${name} cannot load`, async ({
+    page,
+  }) => {
+    await openSmall(page);
+    await page.route(`**/assets/${chunk}-*.js`, (route) => route.abort("failed"));
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-door", "resume");
+    const line = page.locator("#door-failed");
+    await expect(line).toHaveText(door.noScript);
+    await expect(line).toBeInViewport({ ratio: 1 });
+    // The rest of the page and the action line stay hidden in this state.
+    for (const selector of ["#door-lead", "#door-shot-frame", "#door-bands", "#door-close"]) {
+      await expect(page.locator(selector), selector).toBeHidden();
+    }
+    await expect(page.locator("#door-action")).toBeHidden();
+  });
+}
 
 test("a page that starts does not show the line about scripts", async ({ page }) => {
   await page.goto("/");
