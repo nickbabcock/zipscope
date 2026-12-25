@@ -37,6 +37,10 @@ use crate::record::{MAX_RECORD_BYTES, RECORD_FIXED_BYTES, RawRecord};
 /// It is fast, and it compresses about as well as deflate at its best
 /// level. Its window (at most 8 MiB) is below the window limit of the read module
 /// (32 MiB).
+///
+/// The wasm build has only the fast and dfast strategies of the library
+/// (see `.cargo/config.toml`). At a level that needs another strategy, the
+/// library would use a weaker one and give no error.
 pub const LEVEL: i32 = 3;
 /// The verify pass keeps the data of an entry of at most this size, so
 /// that the entry is decoded one time and the encoder can choose the
@@ -817,6 +821,30 @@ impl Job {
                 }
                 Ok(out)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zstd_safe::zstd_sys::{ZSTD_getCParams, ZSTD_strategy};
+
+    use super::LEVEL;
+
+    #[test]
+    fn the_level_uses_only_strategies_of_the_wasm_build() {
+        // One size for each parameter table of the library: at most 16 KiB,
+        // 128 KiB and 256 KiB, and larger.
+        for size in [1 << 14, 1 << 17, 1 << 18, 1 << 30] {
+            // SAFETY: The function only reads constant tables.
+            let strategy = unsafe { ZSTD_getCParams(LEVEL, size, 0) }.strategy;
+            assert!(
+                matches!(
+                    strategy,
+                    ZSTD_strategy::ZSTD_fast | ZSTD_strategy::ZSTD_dfast
+                ),
+                "level {LEVEL} uses {strategy:?} for {size} bytes"
+            );
         }
     }
 }

@@ -28,6 +28,8 @@ flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] 
 zipscope-core = { path = "../core" }
 zipscope-testkit = { path = "../testkit" }
 zstd = { version = "0.14.4", default-features = false }
+# `ZSTD_getCParams` gives the strategy of a level.
+zstd-safe = { version = "8.3.0", default-features = false, features = ["experimental"] }
 
 [lints]
 workspace = true
