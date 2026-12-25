@@ -266,8 +266,12 @@ html[data-door="unsupported"] #door-h1 {
 }
 
 /* The entry module did not run, so a drop does nothing. The line that asks for a
-   drop goes. */
-#door-row:has(#door-failed:not([hidden])) #door-action {
+   drop goes. The state is on the root and not in a `:has()` with `[hidden]`: the
+   table hides and shows its rows during a scroll, and Chromium then styles most of
+   the document again. The line that says why has `hidden` too, so it does not need
+   this file, or the boot script of the same build (an old service worker gives its
+   own). */
+html[data-failed] #door-action {
   display: none;
 }
 
@@ -556,12 +560,12 @@ html[data-door="resume"] #door-page {
 }
 
 /* With a failed entry module, no state of the app follows, so the row shows why. */
-html[data-door="resume"]:has(#door-failed:not([hidden])) #door-page {
+html[data-door="resume"][data-failed] #door-page {
   display: flex;
 }
 
-html[data-door="resume"]:has(#door-failed:not([hidden])) #door-page > :not(#door-hero),
-html[data-door="resume"]:has(#door-failed:not([hidden])) #door-hero > :not(#door-row) {
+html[data-door="resume"][data-failed] #door-page > :not(#door-hero),
+html[data-door="resume"][data-failed] #door-hero > :not(#door-row) {
   display: none;
 }
 

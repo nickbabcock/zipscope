@@ -196,6 +196,34 @@ test("a page that starts does not show the line about scripts", async ({ page })
   await expect(page.locator("#door-failed")).toBeHidden();
 });
 
+test("a page with no stylesheet that starts does not show the line about scripts", async ({
+  page,
+}) => {
+  await page.route("**/assets/*.css", (route) => route.abort("failed"));
+  await page.goto("/");
+  await expect(page.locator("#front-door")).toBeVisible();
+  await expect(page.locator("#door-failed")).toBeHidden();
+});
+
+test("with the boot script of an older build, a failed entry module still shows the line", async ({
+  page,
+}) => {
+  // The first visit after a deploy: the page is new, but the old service
+  // worker gives its own boot script, which only clears `hidden`.
+  await page.route("**/door-boot.js", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      headers: { "Cross-Origin-Resource-Policy": "same-origin" },
+      body: `addEventListener("load", () => {
+        document.getElementById("door-failed").hidden = false;
+      });`,
+    }),
+  );
+  await page.route("**/assets/index-*.js", (route) => route.abort("failed"));
+  await page.goto("/");
+  await expect(page.locator("#door-failed")).toBeVisible();
+});
+
 test("the headings are in order, with one h1 on the door", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator("#front-door")).toBeVisible();
