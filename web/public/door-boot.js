@@ -37,8 +37,10 @@
   // The entry module marks the root. With no mark at the load of the window it
   // did not run, so the page must say why nothing works.
   addEventListener("load", function () {
+    if (root.dataset.entry) return;
+    root.dataset.failed = "";
     var line = document.getElementById("door-failed");
-    if (line && !root.dataset.entry) line.hidden = false;
+    if (line) line.hidden = false;
   });
   addEventListener("dragover", guard);
   addEventListener("drop", guard);

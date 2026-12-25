@@ -20,7 +20,10 @@ const support = checkSupport();
 if (support === "ok") {
   void import("./start").then(
     ({ start }) => start(root),
-    () => document.getElementById("door-failed")?.removeAttribute("hidden"),
+    () => {
+      document.documentElement.dataset.failed = "";
+      document.getElementById("door-failed")?.removeAttribute("hidden");
+    },
   );
 } else {
   renderUnsupported(root, support);

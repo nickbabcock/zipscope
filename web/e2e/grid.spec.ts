@@ -720,6 +720,32 @@ test("a large folder opens in place in steps, and other requests do not wait", a
   await expectTreeRequestBetweenSteps(page);
 });
 
+test("a scroll frame styles only the rows that change", async ({ page, browser }) => {
+  // Folders and files: the rows hide and show different cells.
+  await open(
+    page,
+    Array.from({ length: 400 }, (_, index) => [index % 2 ? `f${index}` : `d${index}/x`, index]),
+  );
+  const frames = 30;
+  await browser.startTracing(page, { categories: ["devtools.timeline"] });
+  await grid(page).evaluate(async (viewport, count) => {
+    for (let i = 0; i < count; i++) {
+      viewport.scrollTop += 24;
+      await new Promise(requestAnimationFrame);
+    }
+  }, frames);
+  const trace = JSON.parse((await browser.stopTracing()).toString()) as {
+    traceEvents: { name: string; args: { elementCount?: number } }[];
+  };
+  const styled = trace.traceEvents
+    .filter((event) => event.name === "UpdateLayoutTree")
+    .reduce((sum, event) => sum + (event.args.elementCount ?? 0), 0);
+  expect(styled).toBeGreaterThan(0);
+  // A selector such as `:has(:not([hidden]))` styles most of the page in each frame.
+  const all = await page.evaluate(() => document.querySelectorAll("*").length);
+  expect(styled / frames).toBeLessThan(all / 10);
+});
+
 test("above 8M px the grid scrolls scaled to the last row and to an index", async ({ page }) => {
   // 340,000 rows of 24 px pass the 8M px cap.
   const count = 340_000;
