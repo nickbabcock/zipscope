@@ -1,2 +1,16 @@
 [target.wasm32-unknown-unknown]
 rustflags = ["-C", "target-feature=+simd128"]
+
+# The write module compresses at one level (`LEVEL` in crates/write/src/encode.rs),
+# which uses only the fast and dfast strategies. The linker cannot drop the
+# other strategies, because zstd selects them from a table. These flags leave
+# them out of the C build, which makes the write wasm a third smaller. A test
+# next to `LEVEL` checks that the level needs none of them.
+[env]
+CFLAGS_wasm32_unknown_unknown = """\
+  -DZSTD_EXCLUDE_GREEDY_BLOCK_COMPRESSOR \
+  -DZSTD_EXCLUDE_LAZY_BLOCK_COMPRESSOR \
+  -DZSTD_EXCLUDE_LAZY2_BLOCK_COMPRESSOR \
+  -DZSTD_EXCLUDE_BTLAZY2_BLOCK_COMPRESSOR \
+  -DZSTD_EXCLUDE_BTOPT_BLOCK_COMPRESSOR \
+  -DZSTD_EXCLUDE_BTULTRA_BLOCK_COMPRESSOR"""
