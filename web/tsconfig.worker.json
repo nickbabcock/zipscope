@@ -44,9 +44,7 @@
     "src/store/reader.ts",
     "browser/*-worker.ts",
     "browser/yield-types.ts",
-    "browser/reservation-types.ts",
-    "bench/reader/worker.ts",
-    "bench/reader/strategies.ts"
+    "browser/reservation-types.ts"
   ],
   "exclude": []
 }
