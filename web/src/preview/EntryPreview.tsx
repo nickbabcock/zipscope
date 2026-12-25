@@ -356,7 +356,7 @@ export function EntryPreview(props: EntryPreviewProps) {
                 role="region"
                 aria-label={`Contents of ${nameText(target().name)}`}
                 tabindex={0}
-                {...stylex.attrs(controls.focusRing, styles.content)}
+                {...stylex.attrs(controls.focusRing, styles.content, stylex.defaultMarker())}
               >
                 <Switch>
                   <Match when={view() === undefined || view()?.status === "loading"}>
@@ -733,7 +733,9 @@ const styles = stylex.create({
     backgroundImage: `linear-gradient(to right, transparent, ${color.ground})`,
     gridColumn: 3,
     gridRow: 1,
-    insetInlineEnd: 0,
+    // The fade paints above the focus ring of the content, so it ends
+    // where the 2 px ring starts.
+    insetInlineEnd: { default: 0, [stylex.when.ancestor(":focus-visible")]: 2 },
     position: "sticky",
     width: size.gutter,
   },
